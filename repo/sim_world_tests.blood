@@ -1,0 +1,99 @@
+namespace terrarium
+
+test "organism SoA push, view, swap_remove, and column contiguity" {
+    let soa = Organism.SoA.with_capacity(8u64)
+    assert soa.is_empty()
+    assert soa.len() == 0u64
+
+    soa.push(Organism {
+        x: 10.5f32,
+        y: 4.25f32,
+        vx: 0.5f32,
+        vy: -0.25f32,
+        energy: 1.0f32,
+        genome_idx: 0u32,
+        pc: 3u8,
+    })
+    soa.push(Organism {
+        x: 22.0f32,
+        y: 18.0f32,
+        vx: -1.0f32,
+        vy: 0.75f32,
+        energy: 0.8f32,
+        genome_idx: 1u32,
+        pc: 7u8,
+    })
+    soa.push(Organism {
+        x: 64.0f32,
+        y: 12.0f32,
+        vx: 0.0f32,
+        vy: 0.0f32,
+        energy: 2.5f32,
+        genome_idx: 2u32,
+        pc: 15u8,
+    })
+
+    assert !soa.is_empty()
+    assert soa.len() == 3u64
+
+    // Read contiguous slices via view_of
+    let ro = soa.view_of()
+    assert ro.x.len() == 3u64
+    assert ro.x[0u64] == 10.5f32
+    assert ro.y[1u64] == 18.0f32
+    assert ro.energy[2u64] == 2.5f32
+    assert ro.genome_idx[2u64] == 2u32
+    assert ro.pc[2u64] == 15u8
+
+    // Mutate contiguous column slice in-place via view_of_mut
+    let rw = soa.view_of_mut()
+    rw.x[1u64] = 30.0f32
+    rw.energy[1u64] = 1.5f32
+
+    let after_mut = soa.view_of()
+    assert after_mut.x[1u64] == 30.0f32
+    assert after_mut.energy[1u64] == 1.5f32
+
+    // swap_remove index 0 moves last element (index 2) into slot 0 cleanly
+    let removed = soa.swap_remove(0u64)?
+    assert removed.x == 10.5f32
+    assert removed.pc == 3u8
+    assert soa.len() == 2u64
+
+    let after_swap = soa.view_of()
+    assert after_swap.x[0u64] == 64.0f32
+    assert after_swap.genome_idx[0u64] == 2u32
+    assert after_swap.pc[0u64] == 15u8
+    assert after_swap.x[1u64] == 30.0f32
+}
+
+test "genome fixed 16-op layout and equality" {
+    let g1 = starter_genome()
+    let g2 = starter_genome()
+    let g_nop = nop_genome()
+
+    assert g1 == g2
+    assert g1 != g_nop
+    assert g1.code.len() == GENOME_LEN
+    assert g1.code[0u64] == .SenseHeat
+    assert g1.code[1u64] == .Feed
+    assert g1.code[2u64] == .ThrustX(2i8)
+    assert g1.code[5u64] == .Mutate
+
+    // Copy value semantics: mutating copy leaves original intact
+    let g_copy = g1
+    g_copy.code[0u64] = .Nop
+    assert g1.code[0u64] == .SenseHeat
+    assert g_copy.code[0u64] == .Nop
+
+    // PC bitmask wraps 0..255 into 0..15
+    assert mask_pc(0u8) == 0u8
+    assert mask_pc(15u8) == 15u8
+    assert mask_pc(16u8) == 0u8
+    assert mask_pc(19u8) == 3u8
+    assert mask_pc(255u8) == 15u8
+}
+
+test "banner string matches package metadata" {
+    assert banner().contains("Project Terrarium")
+}

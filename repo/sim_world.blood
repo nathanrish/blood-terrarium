@@ -1,0 +1,61 @@
+namespace terrarium
+
+pub const GENOME_LEN: u64 = 16u64
+pub const PC_MASK: u8 = 15u8
+
+/// Bounded 16-slot bytecode instructions executed at 1 op per living organism per tick.
+@derive(Copy, Eq, Show)
+pub enum Op {
+    Nop
+    SenseHeat
+    ThrustX(i8)
+    ThrustY(i8)
+    Feed
+    JmpIfLow(u8)
+    Mutate
+}
+
+/// Fixed 16-instruction organism genome (zero heap pointers, bitwise copyable).
+@derive(Copy, Eq, Show)
+pub struct Genome {
+    pub code: [Op; 16]
+}
+
+pub fn mask_pc(pc: u8) -> u8 {
+    pc & PC_MASK
+}
+
+pub fn nop_genome() -> Genome {
+    Genome {
+        code: [
+            .Nop, .Nop, .Nop, .Nop,
+            .Nop, .Nop, .Nop, .Nop,
+            .Nop, .Nop, .Nop, .Nop,
+            .Nop, .Nop, .Nop, .Nop,
+        ],
+    }
+}
+
+pub fn starter_genome() -> Genome {
+    Genome {
+        code: [
+            .SenseHeat, .Feed, .ThrustX(2i8), .ThrustY(-1i8),
+            .JmpIfLow(0u8), .Mutate, .Nop, .Nop,
+            .SenseHeat, .Feed, .ThrustX(-2i8), .ThrustY(1i8),
+            .Nop, .Nop, .Nop, .Nop,
+        ],
+    }
+}
+
+/// Cache-aligned Structure-of-Arrays organism state.
+/// `@derive(std.SoA)` generates `Organism.SoA` with contiguous column vectors.
+@derive(Copy, Eq, Show, std.SoA)
+pub struct Organism {
+    pub x: f32
+    pub y: f32
+    pub vx: f32
+    pub vy: f32
+    pub energy: f32
+    pub genome_idx: u32
+    pub pc: u8
+}

@@ -1,0 +1,14 @@
+namespace terrarium
+
+pub fn banner() -> str {
+    let starter = starter_genome()
+    let blank = nop_genome()
+    let wrapped = mask_pc(16u8)
+    let ops = starter.code.len() + blank.code.len() + wrapped.to_u64()
+    "Project Terrarium v0.1.0 (Blood 0.0.27, genome_slots=$ops)\n"
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(banner())?
+}
+

@@ -11,7 +11,7 @@
 
 | Phase | Epic ID | Epic Name | Features | Stories | Status |
 |---|---|---|---|---|---|
-| **Phase 1** | `EPIC-1` | Headless SIMD Physics & Deterministic Bytecode VM Core | 3 (`F1.1`–`F1.3`) | 6 (`S1.1.1`–`S1.3.2`) | `[ ] Pending` |
+| **Phase 1** | `EPIC-1` | Headless SIMD Physics & Deterministic Bytecode VM Core | 3 (`F1.1`–`F1.3`) | 6 (`S1.1.1`–`S1.3.2`) | `[~] In Progress` |
 | **Phase 2** | `EPIC-2` | `bsqlite` Deterministic Time-Machine & Timeline Forking | 3 (`F2.1`–`F2.3`) | 6 (`S2.1.1`–`S2.3.2`) | `[ ] Pending` |
 | **Phase 3** | `EPIC-3` | Native GPU Terminal Multiplexer (`vt` + `pty` + `ui`) | 3 (`F3.1`–`F3.3`) | 6 (`S3.1.1`–`S3.3.2`) | `[ ] Pending` |
 | **Phase 4** | `EPIC-4` | Live WebAssembly Browser Mirror & Delta Streaming (`wasm32`) | 3 (`F4.1`–`F4.3`) | 6 (`S4.1.1`–`S4.3.2`) | `[ ] Pending` |
@@ -28,7 +28,7 @@
 Design and implement the cache-aligned Structure-of-Arrays (`@derive(Copy, std.SoA)`) organism storage, fixed-length genome representation, and 2D flattened terminal `heat_grid` with deterministic seeded initialization.
 
 #### Story `S1.1.1`: Workspace Bootstrap, `Organism.SoA` Schema & `Genome` Types
-- **Status:** `[ ] Pending`
+- **Status:** `[x] Done`
 - **Description:** Initialize the Blood package in `repo/` (`package.blood` pinned to `toolchain: "0.0.27"`), define the 16-instruction `Op` bytecode enum (`@derive(Copy, Eq, Show)`), fixed 16-slot `Genome` struct, and `@derive(Copy, Eq, Show, std.SoA)` `Organism` struct (`x`, `y`, `vx`, `vy`, `energy`, `genome_idx`, `pc`) with safe columnar accessors in its home namespace.
 - **Target Files:** `repo/package.blood`, `repo/sim_world.blood`, `repo/sim_world_tests.blood`
 - **Unit Test Specification (`repo/sim_world_tests.blood`):**
@@ -38,9 +38,9 @@ Design and implement the cache-aligned Structure-of-Arrays (`@derive(Copy, std.S
   - `Organism.SoA` stores 7 independent contiguous `Vec` columns with zero per-entity heap pointers.
   - Zero heap allocations occur when reading or mutating existing organism slots via `view_of_mut`.
 - **Acceptance Criteria:**
-  - [ ] `repo/package.blood` builds cleanly with `toolchain: "0.0.27"` and zero `ffi` or `std.Unsafe` grants in core simulation files.
-  - [ ] `Organism` derives `Copy`, `Eq`, `Show`, and `std.SoA`; `Op` derives `Copy`, `Eq`, and `Show`.
-  - [ ] `blood check`, `blood lint`, and `blood test` pass on `sim_world_tests.blood` with exit code `0`.
+  - [x] `repo/package.blood` builds cleanly with `toolchain: "0.0.27"` and zero `ffi` or `std.Unsafe` grants in core simulation files.
+  - [x] `Organism` derives `Copy`, `Eq`, `Show`, and `std.SoA`; `Op` derives `Copy`, `Eq`, and `Show`.
+  - [x] `blood check`, `blood lint`, and `blood test` pass on `sim_world_tests.blood` with exit code `0`.
 
 #### Story `S1.1.2`: Thermal `HeatGrid` & Deterministic `std.Tape` World Seeding
 - **Status:** `[ ] Pending`

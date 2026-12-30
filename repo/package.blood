@@ -1,0 +1,6 @@
+Package {
+    name: "terrarium"
+    version: "0.1.0"
+    entry: "terrarium.main"
+    toolchain: "0.0.27"
+}
