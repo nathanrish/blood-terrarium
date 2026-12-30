@@ -67,3 +67,61 @@ test "decode_world_snapshot rejects bad magic, version mismatch, and truncated b
     assert (try decode_tape_state(t_bad)).err() == .Some(.BadMagic)
     assert (try decode_tape_state(t_valid[0u64..6u64])).err() == .Some(.Truncated)
 }
+
+test "zstd keyframe compress/decompress shrinks snapshot size and verifies state_hash" {
+    let rng = std.tape.fresh(2027u64)
+    let w = init_world(2_000u64, 80u32, 24u32, mut rng)
+    for _ in 0u64..4u64 {
+        step_world_tick(mut w, mut rng)
+    }
+
+    let raw_world = encode_world_snapshot(w)
+    let dummy_vt = std.bytes.of_str("VT_CELLS_PLACEHOLDER")
+    let kf = pack_world_keyframe_zstd(w, rng, dummy_vt)
+
+    assert kf.organism_count == 2_000u64
+    assert kf.world_blob_zstd.len() < raw_world.len()
+    // Typical >= 2x compression ratio on structured SoA + heat_grid buffers
+    assert (kf.world_blob_zstd.len() * 2u64) <= raw_world.len()
+
+    let (restored_w, restored_rng) = unpack_world_keyframe_zstd(
+        kf.state_hash,
+        kf.tape_state,
+        kf.world_blob_zstd,
+        MAX_SNAPSHOT_UNCOMPRESSED_BYTES,
+    )?
+    let restored_vt = decompress_blob_zstd(kf.vt_blob_zstd, 1_024u64)?
+
+    assert restored_vt == dummy_vt
+    assert world_state_hash(restored_w) == kf.state_hash
+
+    step_world_tick(mut w, mut rng)
+    step_world_tick(mut restored_w, mut restored_rng)
+    assert world_state_hash(restored_w) == world_state_hash(w)
+}
+
+test "zstd keyframe decode rejects tampered hash and oversized max_out payloads" {
+    let rng = std.tape.fresh(314u64)
+    let w = init_world(128u64, 32u32, 16u32, mut rng)
+    let kf = pack_world_keyframe_zstd(w, rng, [])
+
+    // 1. Tamper 1 bit of expected_hash -> must fail HashMismatch
+    let tampered_hash = kf.state_hash
+    tampered_hash[0u64] = tampered_hash[0u64] ^ 1u8
+    let res_hash = try unpack_world_keyframe_zstd(
+        tampered_hash,
+        kf.tape_state,
+        kf.world_blob_zstd,
+        MAX_SNAPSHOT_UNCOMPRESSED_BYTES,
+    )
+    assert (move res_hash).err() == .Some(.HashMismatch)
+
+    // 2. Enforce strict max_out cap smaller than uncompressed payload -> must fail DecompressFailed
+    let res_cap = try unpack_world_keyframe_zstd(
+        kf.state_hash,
+        kf.tape_state,
+        kf.world_blob_zstd,
+        32u64,
+    )
+    assert (move res_cap).err() == .Some(.DecompressFailed)
+}

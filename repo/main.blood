@@ -5,9 +5,8 @@ pub fn banner() -> str {
     let w = init_world(16u64, 80u32, 24u32, mut tape)
     inject_heat_cell(mut w, 0u32, 0u32, 0.25f32)
     step_world_tick(mut w, mut tape)
-    let raw_snap = encode_world_snapshot(w)
-    let raw_tape = encode_tape_state(tape)
-    let restored_ok = (try decode_world_snapshot(raw_snap)).is_ok() && (try decode_tape_state(raw_tape)).is_ok()
+    let kf = pack_world_keyframe_zstd(w, tape, [])
+    let restored_ok = (try unpack_world_keyframe_zstd(kf.state_hash, kf.tape_state, kf.world_blob_zstd, MAX_SNAPSHOT_UNCOMPRESSED_BYTES)).is_ok() && (try decompress_blob_zstd(kf.vt_blob_zstd, 64u64)).is_ok()
     let digest = world_state_hash(w)
     let d0 = digest[0u64]
     let h = read_heat_at(w, 0.0f32, 0.0f32)

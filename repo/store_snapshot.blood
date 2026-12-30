@@ -261,3 +261,64 @@ pub fn decode_tape_state(data: [u8]) -> std.Tape fails { SnapshotError } {
     tape.bias_edges = (flags & 2u8) != 0u8
     tape
 }
+
+pub const MAX_SNAPSHOT_UNCOMPRESSED_BYTES: u64 = 16_777_216u64
+
+pub struct CompressedKeyframePayload {
+    pub state_hash: [u8; 32]
+    pub tape_state: Vec<u8>
+    pub world_blob_zstd: Vec<u8>
+    pub vt_blob_zstd: Vec<u8>
+    pub organism_count: u64
+}
+
+pub fn compress_blob_zstd(raw: [u8]) -> Vec<u8> {
+    std.compress.zstd.compress(raw)
+}
+
+pub fn decompress_blob_zstd(compressed: [u8], max_out: u64) -> Vec<u8> fails { SnapshotError } {
+    std.compress.zstd.decompress(compressed, max_out) catch {
+        std.compress.zstd.Error.BadMagic => fail .DecompressFailed
+        std.compress.zstd.Error.Corrupt => fail .DecompressFailed
+        std.compress.zstd.Error.OutputTooLarge => fail .DecompressFailed
+        std.compress.zstd.Error.UnsupportedDict => fail .DecompressFailed
+        std.compress.zstd.Error.DictMismatch => fail .DecompressFailed
+        std.compress.zstd.Error.WindowTooLarge => fail .DecompressFailed
+        std.compress.zstd.Error.ChecksumMismatch => fail .DecompressFailed
+        std.compress.zstd.Error.Truncated => fail .DecompressFailed
+    }
+}
+
+/// Compresses `World`, `std.Tape`, and raw `vt` screen bytes into a Blake3-sealed zstd keyframe envelope.
+pub fn pack_world_keyframe_zstd(w: World, t: std.Tape, vt_raw: [u8]) -> CompressedKeyframePayload {
+    let state_hash = world_state_hash(w)
+    let raw_world = encode_world_snapshot(w)
+    let world_blob_zstd = compress_blob_zstd(raw_world)
+    let vt_blob_zstd = compress_blob_zstd(vt_raw)
+    let tape_state = encode_tape_state(t)
+
+    CompressedKeyframePayload {
+        state_hash,
+        tape_state,
+        world_blob_zstd,
+        vt_blob_zstd,
+        organism_count: w.organisms.len(),
+    }
+}
+
+/// Decompresses a zstd keyframe envelope with `max_out` protection and verifies its 32-byte Blake3 `state_hash`.
+pub fn unpack_world_keyframe_zstd(
+    expected_hash: [u8; 32],
+    tape_bytes: [u8],
+    world_zstd: [u8],
+    max_out: u64,
+) -> (World, std.Tape) fails { SnapshotError } {
+    let raw_world = decompress_blob_zstd(world_zstd, max_out)?
+    let world = decode_world_snapshot(raw_world)?
+    let actual_hash = world_state_hash(world)
+    if actual_hash != expected_hash {
+        fail .HashMismatch
+    }
+    let tape = decode_tape_state(tape_bytes)?
+    (move world, move tape)
+}

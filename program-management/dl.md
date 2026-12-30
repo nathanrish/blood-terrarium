@@ -154,7 +154,7 @@ Serialize and deserialize `World` (`Organism.SoA`, `genomes`, `heat_grid`), term
   - [x] `blood check`, `blood lint`, and `blood test` pass with exit code `0`.
 
 #### Story `S2.1.2`: `std.compress.zstd` Keyframe Compression & Integrity Envelope
-- **Status:** `[ ] Pending`
+- **Status:** `[x] Done`
 - **Description:** Wrap binary world/VT snapshots in `std.compress.zstd.compress` and `std.compress.zstd.decompress` with bounded `max_out` anti-zip-bomb guards and embedded 32-byte Blake3 `state_hash` verification upon decompression.
 - **Target Files:** `repo/store_snapshot.blood`, `repo/store_snapshot_tests.blood`
 - **Unit Test Specification (`repo/store_snapshot_tests.blood`):**
@@ -164,9 +164,9 @@ Serialize and deserialize `World` (`Organism.SoA`, `genomes`, `heat_grid`), term
   - Zstd compression achieves `>= 2.0x` compression ratio on typical `World` snapshots.
   - Any 1-bit divergence between stored `state_hash` and decoded `world_state_hash` raises `SnapshotError.HashMismatch`.
 - **Acceptance Criteria:**
-  - [ ] Uses built-in `std.compress.zstd` (zero C FFI dependencies).
-  - [ ] Enforces explicit `max_out` limit during decompression.
-  - [ ] `blood check`, `blood lint`, and `blood test` pass with exit code `0`.
+  - [x] Uses built-in `std.compress.zstd` (zero C FFI dependencies).
+  - [x] Enforces explicit `max_out` limit during decompression.
+  - [x] `blood check`, `blood lint`, and `blood test` pass with exit code `0`.
 
 ---
 
