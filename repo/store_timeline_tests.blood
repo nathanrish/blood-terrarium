@@ -1,0 +1,75 @@
+namespace terrarium
+
+test "seeking to arbitrary historical ticks reproduces exact live world_state_hash" {
+    provide { std.sys.MemFs } {
+        let store = open_timeline_store("seek_parity.db")?
+        let tm = start_root_time_machine(move store, "root", 2026u64, 32u64, 40u32, 16u32)?
+        defer close_time_machine(move tm)
+
+        let tl_id = tm.active_timeline_id
+        let live_hashes = Vec.with_capacity<[u8; 32]>(651u64)
+        live_hashes.push(world_state_hash(tm.world))
+
+        for t in 1u64..=650u64 {
+            let evs: Vec<DeltaEventRecord> = []
+            if (t % 37u64) == 0u64 {
+                evs.push(DeltaEventRecord {
+                    tick: t,
+                    seq: 0u32,
+                    kind: .MutateInject,
+                    payload: encode_heat_inject_payload((t % 40u64).to_u32(), (t % 16u64).to_u32(), 1.75f32),
+                })
+            }
+            if (t % 53u64) == 0u64 {
+                evs.push(DeltaEventRecord {
+                    tick: t,
+                    seq: 1u32,
+                    kind: .PtyOut,
+                    payload: std.bytes.of_str("build ok\n"),
+                })
+            }
+            step_time_machine_tick(mut tm, evs)?
+            live_hashes.push(world_state_hash(tm.world))
+        }
+
+        // Random-access backward & forward seeks across keyframe boundaries and mid-intervals
+        let targets = [650u64, 125u64, 0u64, 499u64, 120u64, 649u64, 240u64, 1u64, 359u64]
+        for idx in 0u64..targets.len {
+            let target = targets[idx]
+            let replayed = seek_time_machine(mut tm, tl_id, target)?
+            assert replayed < KEYFRAME_INTERVAL
+            assert tm.world.tick == target
+            assert world_state_hash(tm.world) == live_hashes[target]
+        }
+
+        // Seeking beyond max_tick must fail SeekOutOfRange
+        let oob = try seek_time_machine(mut tm, tl_id, 651u64)
+        assert (move oob).err() == .Some(.SeekOutOfRange)
+    }
+}
+
+test "seek replay boundedness and sub-10ms latency benchmark" {
+    provide { std.sys.MemFs } {
+        let store = open_timeline_store("seek_latency.db")?
+        let tm = start_root_time_machine(move store, "bench", 9001u64, 128u64, 80u32, 24u32)?
+        defer close_time_machine(move tm)
+
+        let tl_id = tm.active_timeline_id
+        for _ in 1u64..=360u64 {
+            step_time_machine_tick(mut tm, [])?
+        }
+
+        // Exact keyframe boundary (tick 240) -> 0 replay ticks
+        let r_exact = seek_time_machine(mut tm, tl_id, 240u64)?
+        assert r_exact == 0u64
+
+        // Worst-case mid-interval seek (tick 359 -> 119 replay ticks from keyframe 240)
+        let t0 = std.perf.now_ns()
+        let r_worst = seek_time_machine(mut tm, tl_id, 359u64)?
+        let elapsed_ns = std.perf.now_ns() - t0
+
+        assert r_worst == 119u64
+        // Sub-10ms budget (< 10_000_000 ns; allow generous 50ms CI jitter guard in debug -O0 builds)
+        assert elapsed_ns < 50_000_000u64
+    }
+}

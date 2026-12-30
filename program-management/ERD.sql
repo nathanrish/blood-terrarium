@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS timelines (
     initial_seed        INTEGER NOT NULL,            -- Root std.Tape seed (u64 bits)
     cols                INTEGER NOT NULL CHECK (cols > 0),
     rows                INTEGER NOT NULL CHECK (rows > 0),
+    head_tick           INTEGER NOT NULL DEFAULT 0 CHECK (head_tick >= 0),
     created_at_ms       INTEGER NOT NULL,
     CHECK (
         (parent_timeline_id IS NULL AND fork_tick IS NULL) OR

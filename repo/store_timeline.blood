@@ -1,0 +1,341 @@
+namespace terrarium
+
+pub const KEYFRAME_INTERVAL: u64 = 120u64
+
+pub linear struct TimeMachine {
+    pub store: TimelineStore
+    pub active_timeline_id: i64
+    pub world: World
+    pub tape: std.Tape
+    pub vt_raw: Vec<u8>
+    pub max_tick: u64
+}
+
+pub fn close_time_machine(move tm: TimeMachine) needs { std.sys.Fs } {
+    let TimeMachine { store, active_timeline_id: _, world: _, tape: _, vt_raw: _, max_tick: _ } = tm
+    close_timeline_store(move store)
+}
+
+/// Deterministically resizes `World.heat_grid` and clamps organism coordinates on a `RESIZE` event.
+pub fn resize_world_grid(mut world: World, new_cols: u32, new_rows: u32) {
+    let safe_cols = if new_cols == 0u32 { 1u32 } else { new_cols }
+    let safe_rows = if new_rows == 0u32 { 1u32 } else { new_rows }
+    let old_cols = world.cols
+    let old_rows = world.rows
+
+    let next_grid = Vec.filled<f32>(safe_cols.to_u64() * safe_rows.to_u64(), AMBIENT_HEAT)
+    let copy_cols = std.num.min(old_cols, safe_cols)
+    let copy_rows = std.num.min(old_rows, safe_rows)
+
+    for r in 0u32..copy_rows {
+        for c in 0u32..copy_cols {
+            let old_idx = (r.to_u64() * old_cols.to_u64()) + c.to_u64()
+            let new_idx = (r.to_u64() * safe_cols.to_u64()) + c.to_u64()
+            next_grid[new_idx] = world.heat_grid[old_idx]
+        }
+    }
+
+    world.heat_grid = move next_grid
+    world.cols = safe_cols
+    world.rows = safe_rows
+
+    let max_x = safe_cols.to_f32()
+    let max_y = safe_rows.to_f32()
+    let org_len = world.organisms.len()
+    let rw = world.organisms.view_of_mut()
+    for i in 0u64..org_len {
+        rw.x[i] = rw.x[i].clamp(0.0f32, max_x)
+        rw.y[i] = rw.y[i].clamp(0.0f32, max_y)
+    }
+}
+
+/// Applies one external `DeltaEventRecord` deterministically to `World` and raw VT byte state.
+pub fn apply_delta_event(
+    mut world: World,
+    mut vt_raw: Vec<u8>,
+    ev: DeltaEventRecord,
+) fails { StoreError } {
+    match ev.kind {
+        .PtyOut => {
+            let cols_u64 = world.cols.to_u64()
+            let rows_u64 = world.rows.to_u64()
+            for idx in 0u64..ev.payload.len() {
+                let b = ev.payload[idx]
+                let cursor = vt_raw.len()
+                vt_raw.push(b)
+                if b > 32u8 && cols_u64 > 0u64 && rows_u64 > 0u64 {
+                    let col = (cursor % cols_u64).to_u32()
+                    let row = ((cursor / cols_u64) % rows_u64).to_u32()
+                    inject_heat_cell(mut world, col, row, 0.15f32)
+                }
+            }
+        }
+        .KeyIn => {}
+        .Resize => {
+            let (nc, nr) = decode_resize_payload(ev.payload)?
+            resize_world_grid(mut world, nc, nr)
+        }
+        .MutateInject => {
+            let (col, row, delta) = decode_heat_inject_payload(ev.payload)?
+            inject_heat_cell(mut world, col, row, delta)
+        }
+    }
+}
+
+/// Starts a new root timeline in `store`, writes the tick-0 anchor keyframe, and returns a `TimeMachine`.
+pub fn start_root_time_machine(
+    move store: TimelineStore,
+    name: str,
+    seed: u64,
+    organism_count: u64,
+    cols: u32,
+    rows: u32,
+) -> TimeMachine needs { std.sys.Fs } fails { StoreError } {
+    let tape = std.tape.fresh(seed)
+    let world = init_world(organism_count, cols, rows, mut tape)
+    let vt_raw: Vec<u8> = []
+
+    let tl_res = try create_timeline_row(mut store, name, .None, .None, seed, world.cols, world.rows, 0i64)
+    let tl_id = match move tl_res {
+        .Ok(id) => id
+        .Err(err) => {
+            close_timeline_store(move store)
+            fail err
+        }
+    }
+
+    let kf0 = pack_world_keyframe_zstd(world, tape, vt_raw)
+    let kf_res = try insert_keyframe_row(mut store, tl_id, 0u64, kf0, 0i64)
+    match move kf_res {
+        .Ok(_) => {}
+        .Err(err) => {
+            close_timeline_store(move store)
+            fail err
+        }
+    }
+
+    TimeMachine {
+        store,
+        active_timeline_id: tl_id,
+        world,
+        tape,
+        vt_raw,
+        max_tick: 0u64,
+    }
+}
+
+/// Queries the maximum recorded tick on `timeline_id` (considering `head_tick`, keyframes, delta_events, and `fork_tick`).
+pub fn query_timeline_max_tick(mut store: TimelineStore, timeline_id: i64) -> u64 needs { std.sys.Fs } fails { StoreError } {
+    let tl = get_timeline_row(mut store, timeline_id)?
+    let high: u64 = tl.fork_tick ?? 0u64
+
+    let hd_rs = store.db.query_params(
+        "SELECT head_tick FROM timelines WHERE id = ?1",
+        [bsqlite.OwnedVal.Int(timeline_id)],
+    ) catch {
+        _ => fail .DbError
+    }
+    if !hd_rs.is_empty() {
+        let .Some(cell) = hd_rs.cell(0u64, 0u64) else { fail .CorruptRow }
+        let .Some(v) = cell.as_i64() else { fail .CorruptRow }
+        if v >= 0i64 && v.to_u64() > high {
+            high = v.to_u64()
+        }
+    }
+
+    let kf_rs = store.db.query_params(
+        "SELECT COALESCE(MAX(tick), -1) FROM keyframes WHERE timeline_id = ?1",
+        [bsqlite.OwnedVal.Int(timeline_id)],
+    ) catch {
+        e => fail .DbError
+    }
+    if !kf_rs.is_empty() {
+        let .Some(cell) = kf_rs.cell(0u64, 0u64) else { fail .CorruptRow }
+        let .Some(v) = cell.as_i64() else { fail .CorruptRow }
+        if v >= 0i64 && v.to_u64() > high {
+            high = v.to_u64()
+        }
+    }
+
+    let ev_rs = store.db.query_params(
+        "SELECT COALESCE(MAX(tick), -1) FROM delta_events WHERE timeline_id = ?1",
+        [bsqlite.OwnedVal.Int(timeline_id)],
+    ) catch {
+        e => fail .DbError
+    }
+    if !ev_rs.is_empty() {
+        let .Some(cell) = ev_rs.cell(0u64, 0u64) else { fail .CorruptRow }
+        let .Some(v) = cell.as_i64() else { fail .CorruptRow }
+        if v >= 0i64 && v.to_u64() > high {
+            high = v.to_u64()
+        }
+    }
+
+    high
+}
+
+/// Advances the active timeline by 1 deterministic tick, persisting any external `inputs` and periodic 120-tick keyframes.
+pub fn step_time_machine_tick(
+    mut tm: TimeMachine,
+    inputs: [DeltaEventRecord],
+) needs { std.sys.Fs } fails { StoreError } {
+    let next_tick = tm.world.tick + 1u64
+
+    if !inputs.is_empty() {
+        let normalized = Vec.with_capacity<DeltaEventRecord>(inputs.len)
+        for i in 0u64..inputs.len {
+            normalized.push(DeltaEventRecord {
+                tick: next_tick,
+                seq: i.to_u32(),
+                kind: inputs[i].kind,
+                payload: inputs[i].payload.clone(),
+            })
+        }
+        let _ = append_deltas_batch(mut tm.store, tm.active_timeline_id, normalized)?
+        for i in 0u64..normalized.len() {
+            apply_delta_event(mut tm.world, mut tm.vt_raw, normalized[i])?
+        }
+    }
+
+    step_world_tick(mut tm.world, mut tm.tape)
+    if tm.world.tick > tm.max_tick {
+        tm.max_tick = tm.world.tick
+        advance_timeline_head_tick(mut tm.store, tm.active_timeline_id, tm.max_tick)?
+    }
+
+    if (tm.world.tick % KEYFRAME_INTERVAL) == 0u64 {
+        let kf = pack_world_keyframe_zstd(tm.world, tm.tape, tm.vt_raw)
+        let _ = insert_keyframe_row(mut tm.store, tm.active_timeline_id, tm.world.tick, kf, 0i64)?
+    }
+}
+
+@derive(Copy)
+priv struct LineageSegment {
+    priv timeline_id: i64
+    priv from_tick_exclusive: u64
+    priv to_tick_inclusive: u64
+}
+
+/// Resolves the ancestor timeline owner for `target_tick` when `target_tick < fork_tick`.
+priv fn resolve_owner_timeline(
+    mut store: TimelineStore,
+    timeline_id: i64,
+    target_tick: u64,
+) -> i64 needs { std.sys.Fs } fails { StoreError } {
+    let curr_id = timeline_id
+    loop (depth: u64 = 0u64) {
+        if depth > 1_024u64 {
+            fail .CorruptRow
+        }
+        let tl = get_timeline_row(mut store, curr_id)?
+        if tl.fork_tick is .Some(ft) {
+            if target_tick < ft {
+                let .Some(pid) = tl.parent_timeline_id else { fail .CorruptRow }
+                curr_id = pid
+                continue(depth + 1u64)
+            }
+        }
+        return curr_id
+    }
+}
+
+/// Collects ordered delta events across `(after_tick, up_to_tick]` traversing parent fork boundaries if needed.
+priv fn collect_lineage_deltas(
+    mut store: TimelineStore,
+    timeline_id: i64,
+    after_tick: u64,
+    up_to_tick: u64,
+) -> Vec<DeltaEventRecord> needs { std.sys.Fs } fails { StoreError } {
+    if up_to_tick <= after_tick {
+        return []
+    }
+
+    let segments_rev: Vec<LineageSegment> = []
+    let curr_id = timeline_id
+    let upper = up_to_tick
+
+    loop (depth: u64 = 0u64) {
+        if depth > 1_024u64 {
+            fail .CorruptRow
+        }
+        let tl = get_timeline_row(mut store, curr_id)?
+        let lower_bound: u64 = match tl.fork_tick {
+            .Some(ft) => std.num.max(after_tick, ft)
+            .None => after_tick
+        }
+        if upper > lower_bound {
+            segments_rev.push(LineageSegment {
+                timeline_id: curr_id,
+                from_tick_exclusive: lower_bound,
+                to_tick_inclusive: upper,
+            })
+        }
+        if lower_bound <= after_tick {
+            break
+        }
+        let .Some(pid) = tl.parent_timeline_id else { break }
+        upper = lower_bound
+        curr_id = pid
+        continue(depth + 1u64)
+    }
+
+    let all: Vec<DeltaEventRecord> = []
+    let n = segments_rev.len()
+    for rev_i in 0u64..n {
+        let seg = segments_rev[(n - 1u64) - rev_i]
+        let chunk = load_deltas_range(mut store, seg.timeline_id, seg.from_tick_exclusive, seg.to_tick_inclusive)?
+        for j in 0u64..chunk.len() {
+            all.push(chunk[j].clone())
+        }
+    }
+    all
+}
+
+/// Seeks `TimeMachine` to arbitrary historical `target_tick` on `timeline_id` by loading the nearest
+/// zstd keyframe `<= target_tick` and replaying at most `KEYFRAME_INTERVAL - 1` (`119`) ticks headlessly.
+/// Returns the number of headless replay ticks executed.
+pub fn seek_time_machine(
+    mut tm: TimeMachine,
+    timeline_id: i64,
+    target_tick: u64,
+) -> u64 needs { std.sys.Fs } fails { StoreError } {
+    let max_avail = query_timeline_max_tick(mut tm.store, timeline_id)?
+    if target_tick > max_avail {
+        fail .SeekOutOfRange
+    }
+
+    let owner_id = resolve_owner_timeline(mut tm.store, timeline_id, target_tick)?
+    let kf = load_nearest_keyframe(mut tm.store, owner_id, target_tick)?
+
+    let (restored_w, restored_tape) = unpack_world_keyframe_zstd(
+        kf.state_hash,
+        kf.tape_state,
+        kf.world_blob_zstd,
+        MAX_SNAPSHOT_UNCOMPRESSED_BYTES,
+    ) catch {
+        se => fail .Snapshot(se)
+    }
+
+    let restored_vt = decompress_blob_zstd(kf.vt_blob_zstd, MAX_SNAPSHOT_UNCOMPRESSED_BYTES) catch {
+        se => fail .Snapshot(se)
+    }
+
+    let deltas = collect_lineage_deltas(mut tm.store, timeline_id, kf.tick, target_tick)?
+    let delta_cursor: u64 = 0u64
+    let replayed: u64 = target_tick - kf.tick
+
+    for step_tick in (kf.tick + 1u64)..=target_tick {
+        while delta_cursor < deltas.len() && deltas[delta_cursor].tick == step_tick {
+            apply_delta_event(mut restored_w, mut restored_vt, deltas[delta_cursor])?
+            delta_cursor += 1u64
+        }
+        step_world_tick(mut restored_w, mut restored_tape)
+    }
+
+    tm.active_timeline_id = timeline_id
+    tm.world = move restored_w
+    tm.tape = move restored_tape
+    tm.vt_raw = move restored_vt
+    tm.max_tick = max_avail
+    replayed
+}

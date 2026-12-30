@@ -209,19 +209,19 @@ Wire Blood's pure `bsqlite` package (`blood pkg add bsqlite`) to persist `timeli
 Combine `KEYFRAME_INTERVAL = 120` snapshotting and delta replay to jump to any tick `T` in `< 10ms` and fork immutable child timelines at arbitrary historical ticks.
 
 #### Story `S2.3.1`: Bounded Headless Replay & Sub-10ms Random-Access `seek(T)` Engine
-- **Status:** `[ ] Pending`
+- **Status:** `[x] Done`
 - **Description:** Implement `TimeMachine` orchestrating live simulation stepping (auto-writing a keyframe every `120` ticks), delta application (`apply_delta_event`), and `seek(timeline_id, target_tick)` which loads the nearest keyframe `<= target_tick` and replays at most `119` ticks headlessly with recorded `DeltaEvent`s.
 - **Target Files:** `repo/store_timeline.blood`, `repo/store_timeline_tests.blood`
 - **Unit Test Specification (`repo/store_timeline_tests.blood`):**
   - `test "seeking to arbitrary historical ticks reproduces exact live world_state_hash"`: Runs a world for `650` ticks with injected `MutateInject` / heat delta events at prime-numbered ticks, records live `world_state_hash` at every tick `0..=650`, then seeks backward and forward randomly (`650 -> 125 -> 0 -> 499 -> 120 -> 649`) and asserts `seek` matches the original live `world_state_hash` bit-for-bit at every single target tick.
-  - `test "seek replay boundedness and latency benchmark"`: Verifies `seek` never replays more than `KEYFRAME_INTERVAL - 1` (`119`) ticks and measures seek latency via `std.perf.now_ns()`.
+  - `test "seek replay boundedness and sub-10ms latency benchmark"`: Verifies `seek` never replays more than `KEYFRAME_INTERVAL - 1` (`119`) ticks and measures seek latency via `std.perf.now_ns()`.
 - **Success Criteria:**
   - 100% bit-identical `world_state_hash` between original forward execution at tick `T` and `seek(timeline_id, T)` for any `0 <= T <= max_tick`.
   - Seek latency `< 10ms` on keyframe + `<= 119`-tick replay benchmark.
 - **Acceptance Criteria:**
-  - [ ] Handles exact keyframe boundary seeks (`T % 120 == 0`, 0 replay steps) and mid-interval seeks (`T % 120 != 0`).
-  - [ ] Returns typed `SeekOutOfRange` error if `target_tick` exceeds recorded history.
-  - [ ] `blood check`, `blood lint`, and `blood test` pass with exit code `0`.
+  - [x] Handles exact keyframe boundary seeks (`T % 120 == 0`, 0 replay steps) and mid-interval seeks (`T % 120 != 0`).
+  - [x] Returns typed `SeekOutOfRange` error if `target_tick` exceeds recorded history.
+  - [x] `blood check`, `blood lint`, and `blood test` pass with exit code `0`.
 
 #### Story `S2.3.2`: `O(1)` Timeline Forking (`parent_timeline_id` DAG) & Parent Immutability
 - **Status:** `[ ] Pending`

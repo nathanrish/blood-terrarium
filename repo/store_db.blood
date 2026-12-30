@@ -6,6 +6,7 @@ pub enum StoreError {
     ConstraintViolation
     NotFound
     CorruptRow
+    SeekOutOfRange
     Snapshot(SnapshotError)
 }
 
@@ -66,6 +67,7 @@ pub fn init_store_schema(mut db: bsqlite.Database) needs { std.sys.Fs } fails { 
             initial_seed        INTEGER NOT NULL,
             cols                INTEGER NOT NULL CHECK (cols > 0),
             rows                INTEGER NOT NULL CHECK (rows > 0),
+            head_tick           INTEGER NOT NULL DEFAULT 0 CHECK (head_tick >= 0),
             created_at_ms       INTEGER NOT NULL,
             CHECK (
                 (parent_timeline_id IS NULL AND fork_tick IS NULL) OR
@@ -206,17 +208,31 @@ pub fn create_timeline_row(
         .Int(initial_seed.cast_signed()),
         .Int(cols.to_i64()),
         .Int(rows.to_i64()),
+        .Int((fork_tick ?? 0u64).to_i64()),
         .Int(created_at_ms),
     ]
 
     let _ = store.db.exec_params(
-        "INSERT INTO timelines (name, parent_timeline_id, fork_tick, initial_seed, cols, rows, created_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO timelines (name, parent_timeline_id, fork_tick, initial_seed, cols, rows, head_tick, created_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params,
     ) catch {
         e => fail map_db_err(e)
     }
 
     store.db.last_insert_rowid()
+}
+
+pub fn advance_timeline_head_tick(
+    mut store: TimelineStore,
+    timeline_id: i64,
+    tick: u64,
+) needs { std.sys.Fs } fails { StoreError } {
+    let _ = store.db.exec_params(
+        "UPDATE timelines SET head_tick = ?2 WHERE id = ?1 AND head_tick < ?2",
+        [bsqlite.OwnedVal.Int(timeline_id), .Int(tick.to_i64())],
+    ) catch {
+        e => fail map_db_err(e)
+    }
 }
 
 pub fn get_timeline_row(mut store: TimelineStore, timeline_id: i64) -> TimelineRecord needs { std.sys.Fs } fails { StoreError } {

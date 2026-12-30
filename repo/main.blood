@@ -4,24 +4,18 @@ pub fn store_self_check() -> bool {
     provide { std.sys.MemFs } {
         let res = try {
             let store = open_timeline_store("boot_check.db")?
-            defer close_timeline_store(move store)
-            let tl_id = create_timeline_row(mut store, "boot", .None, .None, 42u64, 80u32, 24u32, 0i64)?
-            let tl = get_timeline_row(mut store, tl_id)?
-            let tape = std.tape.fresh(tl.initial_seed)
-            let w = init_world(4u64, tl.cols, tl.rows, mut tape)
-            let kf = pack_world_keyframe_zstd(w, tape, [])
-            let _ = insert_keyframe_row(mut store, tl_id, 0u64, kf, 0i64)?
+            let tm = start_root_time_machine(move store, "boot", 42u64, 4u64, 80u32, 24u32)?
+            defer close_time_machine(move tm)
+            let tl_id = tm.active_timeline_id
+            let _ = get_timeline_row(mut tm.store, tl_id)?
             let ev = [
                 DeltaEventRecord { tick: 1u64, seq: 0u32, kind: .Resize, payload: encode_resize_payload(80u32, 24u32) },
                 DeltaEventRecord { tick: 1u64, seq: 1u32, kind: .MutateInject, payload: encode_heat_inject_payload(0u32, 0u32, 0.5f32) },
             ]
-            let _ = append_deltas_batch(mut store, tl_id, ev)?
-            let deltas = load_deltas_range(mut store, tl_id, 0u64, 5u64)?
-            let _ = decode_resize_payload(deltas[0u64].payload)?
-            let _ = decode_heat_inject_payload(deltas[1u64].payload)?
-            let _ = record_genome_mutation(mut store, tl_id, 1u64, 1u32, .Some(0u32), starter_genome())?
-            let loaded = load_nearest_keyframe(mut store, tl_id, 0u64)?
-            loaded.tick == 0u64 && deltas.len() == 2u64
+            step_time_machine_tick(mut tm, ev)?
+            let _ = record_genome_mutation(mut tm.store, tl_id, 1u64, 1u32, .Some(0u32), starter_genome())?
+            let replayed = seek_time_machine(mut tm, tl_id, 1u64)?
+            tm.world.tick == 1u64 && replayed == 1u64
         }
         res.unwrap_or(false)
     }
