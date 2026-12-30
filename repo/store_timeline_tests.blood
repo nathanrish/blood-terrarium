@@ -73,3 +73,83 @@ test "seek replay boundedness and sub-10ms latency benchmark" {
         assert elapsed_ns < 50_000_000u64
     }
 }
+
+test "5000-tick run, scrub to 1250, fork divergent universe, and verify parent immutability" {
+    provide { std.sys.MemFs } {
+        let store = open_timeline_store("fork_universe.db")?
+        let tm = start_root_time_machine(move store, "root-alpha", 4242u64, 24u64, 40u32, 16u32)?
+        defer close_time_machine(move tm)
+
+        let tl1_id = tm.active_timeline_id
+        let hash_600 = [0u8; 32]
+        let hash_1250 = [0u8; 32]
+        let hash_1500_tl1 = [0u8; 32]
+
+        for t in 1u64..=5_000u64 {
+            if (t % 250u64) == 0u64 {
+                let ev = [DeltaEventRecord {
+                    tick: t,
+                    seq: 0u32,
+                    kind: .PtyOut,
+                    payload: std.bytes.of_str("alpha-tick\n"),
+                }]
+                step_time_machine_tick(mut tm, ev)?
+            } else {
+                step_time_machine_tick(mut tm, [])?
+            }
+
+            if t == 600u64 {
+                hash_600 = world_state_hash(tm.world)
+            }
+            if t == 1_250u64 {
+                hash_1250 = world_state_hash(tm.world)
+            }
+            if t == 1_500u64 {
+                hash_1500_tl1 = world_state_hash(tm.world)
+            }
+        }
+        let hash_5000_tl1 = world_state_hash(tm.world)
+
+        // Scrub back to tick 1,250 and fork parallel universe "branch-beta"
+        let tl2_id = fork_timeline(mut tm, tl1_id, 1_250u64, "branch-beta")?
+        assert tl2_id != tl1_id
+        assert tm.world.tick == 1_250u64
+        assert world_state_hash(tm.world) == hash_1250
+
+        // Inject divergent heat spike on branch-beta at tick 1,251 and advance to tick 2,000
+        let spike = [DeltaEventRecord {
+            tick: 1_251u64,
+            seq: 0u32,
+            kind: .MutateInject,
+            payload: encode_heat_inject_payload(2u32, 2u32, 10.0f32),
+        }]
+        step_time_machine_tick(mut tm, spike)?
+        for _ in 1_252u64..=2_000u64 {
+            step_time_machine_tick(mut tm, [])?
+        }
+        let hash_2000_tl2 = world_state_hash(tm.world)
+
+        // 1. Pre-fork ancestor seek on TL-2 (tick 600 < fork_tick 1250) traverses parent and matches TL-1!
+        let _ = seek_time_machine(mut tm, tl2_id, 600u64)?
+        assert world_state_hash(tm.world) == hash_600
+
+        // 2. Fork-point seek on TL-2 (tick 1250) uses O(1) anchor keyframe and matches TL-1!
+        let r_anchor = seek_time_machine(mut tm, tl2_id, 1_250u64)?
+        assert r_anchor == 0u64
+        assert world_state_hash(tm.world) == hash_1250
+
+        // 3. Post-fork seek on TL-2 (tick 1500 & 2000) diverges from TL-1 and replays deterministically!
+        let _ = seek_time_machine(mut tm, tl2_id, 1_500u64)?
+        assert world_state_hash(tm.world) != hash_1500_tl1
+
+        let _ = seek_time_machine(mut tm, tl2_id, 2_000u64)?
+        assert world_state_hash(tm.world) == hash_2000_tl2
+
+        // 4. Parent TL-1 remains 100% immutable across its entire 5,000-tick history!
+        let _ = seek_time_machine(mut tm, tl1_id, 1_500u64)?
+        assert world_state_hash(tm.world) == hash_1500_tl1
+
+        let _ = seek_time_machine(mut tm, tl1_id, 5_000u64)?
+        assert world_state_hash(tm.world) == hash_5000_tl1
+    }
+}

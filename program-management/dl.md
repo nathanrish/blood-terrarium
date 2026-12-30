@@ -12,8 +12,8 @@
 | Phase | Epic ID | Epic Name | Features | Stories | Status |
 |---|---|---|---|---|---|
 | **Phase 1** | `EPIC-1` | Headless SIMD Physics & Deterministic Bytecode VM Core | 3 (`F1.1`–`F1.3`) | 6 (`S1.1.1`–`S1.3.2`) | `[x] Done` |
-| **Phase 2** | `EPIC-2` | `bsqlite` Deterministic Time-Machine & Timeline Forking | 3 (`F2.1`–`F2.3`) | 6 (`S2.1.1`–`S2.3.2`) | `[~] In Progress` |
-| **Phase 3** | `EPIC-3` | Native GPU Terminal Multiplexer (`vt` + `pty` + `ui`) | 3 (`F3.1`–`F3.3`) | 6 (`S3.1.1`–`S3.3.2`) | `[ ] Pending` |
+| **Phase 2** | `EPIC-2` | `bsqlite` Deterministic Time-Machine & Timeline Forking | 3 (`F2.1`–`F2.3`) | 6 (`S2.1.1`–`S2.3.2`) | `[x] Done` |
+| **Phase 3** | `EPIC-3` | Native GPU Terminal Multiplexer (`vt` + `pty` + `ui`) | 3 (`F3.1`–`F3.3`) | 6 (`S3.1.1`–`S3.3.2`) | `[~] In Progress` |
 | **Phase 4** | `EPIC-4` | Live WebAssembly Browser Mirror & Delta Streaming (`wasm32`) | 3 (`F4.1`–`F4.3`) | 6 (`S4.1.1`–`S4.3.2`) | `[ ] Pending` |
 
 ---
@@ -224,7 +224,7 @@ Combine `KEYFRAME_INTERVAL = 120` snapshotting and delta replay to jump to any t
   - [x] `blood check`, `blood lint`, and `blood test` pass with exit code `0`.
 
 #### Story `S2.3.2`: `O(1)` Timeline Forking (`parent_timeline_id` DAG) & Parent Immutability
-- **Status:** `[ ] Pending`
+- **Status:** `[x] Done`
 - **Description:** Implement `fork_timeline(parent_id, fork_tick, name)` creating a child row in `timelines` referencing `(parent_id, fork_tick)`, writing an anchor keyframe at `fork_tick`, and allowing divergent `DeltaEvent` streams on the child branch while supporting recursive ancestor resolution if seeking prior to `fork_tick` (`T < fork_tick`).
 - **Target Files:** `repo/store_timeline.blood`, `repo/store_timeline_tests.blood`
 - **Unit Test Specification (`repo/store_timeline_tests.blood`):**
@@ -237,9 +237,9 @@ Combine `KEYFRAME_INTERVAL = 120` snapshotting and delta replay to jump to any t
   - `O(1)` fork creation without copying pre-fork `delta_events` rows.
   - Multi-generation forks (`TL-1 -> TL-2 -> TL-3`) resolve ancestor ticks `< fork_tick` accurately and never mutate parent hashes.
 - **Acceptance Criteria:**
-  - [ ] Phase 2 Gate met: 5,000-tick scrub + fork acceptance test passes in `blood test` under `provide { std.sys.MemFs }`.
-  - [ ] Zero parent rows modified or deleted when advancing or scrubbing child timelines.
-  - [ ] `blood check`, `blood lint`, and `blood test` pass with exit code `0`.
+  - [x] Phase 2 Gate met: 5,000-tick scrub + fork acceptance test passes in `blood test` under `provide { std.sys.MemFs }`.
+  - [x] Zero parent rows modified or deleted when advancing or scrubbing child timelines.
+  - [x] `blood check`, `blood lint`, and `blood test` pass with exit code `0`.
 
 ---
 

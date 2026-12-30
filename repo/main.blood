@@ -15,7 +15,8 @@ pub fn store_self_check() -> bool {
             step_time_machine_tick(mut tm, ev)?
             let _ = record_genome_mutation(mut tm.store, tl_id, 1u64, 1u32, .Some(0u32), starter_genome())?
             let replayed = seek_time_machine(mut tm, tl_id, 1u64)?
-            tm.world.tick == 1u64 && replayed == 1u64
+            let child_id = fork_timeline(mut tm, tl_id, 1u64, "boot-fork")?
+            tm.world.tick == 1u64 && replayed == 1u64 && child_id != tl_id
         }
         res.unwrap_or(false)
     }

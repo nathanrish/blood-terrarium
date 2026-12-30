@@ -339,3 +339,33 @@ pub fn seek_time_machine(
     tm.max_tick = max_avail
     replayed
 }
+
+/// Forks a new child timeline at `fork_tick` from `parent_timeline_id` in `O(1)` without copying
+/// pre-fork delta history, writing an immediate anchor keyframe at `fork_tick` and switching active focus.
+pub fn fork_timeline(
+    mut tm: TimeMachine,
+    parent_timeline_id: i64,
+    fork_tick: u64,
+    branch_name: str,
+) -> i64 needs { std.sys.Fs } fails { StoreError } {
+    let _ = seek_time_machine(mut tm, parent_timeline_id, fork_tick)?
+    let parent_tl = get_timeline_row(mut tm.store, parent_timeline_id)?
+
+    let child_id = create_timeline_row(
+        mut tm.store,
+        branch_name,
+        .Some(parent_timeline_id),
+        .Some(fork_tick),
+        parent_tl.initial_seed,
+        tm.world.cols,
+        tm.world.rows,
+        0i64,
+    )?
+
+    let anchor_kf = pack_world_keyframe_zstd(tm.world, tm.tape, tm.vt_raw)
+    let _ = insert_keyframe_row(mut tm.store, child_id, fork_tick, anchor_kf, 0i64)?
+
+    tm.active_timeline_id = child_id
+    tm.max_tick = fork_tick
+    child_id
+}
