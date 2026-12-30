@@ -23,11 +23,15 @@ pub fn store_self_check() -> bool {
 }
 
 pub fn term_self_check() -> bool {
+    let tape = std.tape.fresh(1u64)
+    let w = init_world(2u64, 80u32, 24u32, mut tape)
     let pane = new_term_pane(80u32, 24u32)
     feed_term_bytes(mut pane, std.bytes.of_str("boot\r\n"))
+    let heated = bridge_term_to_heat(mut pane, mut w)
+    resize_term_and_world(mut pane, mut w, 80u32, 24u32)
     let blob = encode_term_pane_zstd(pane)
     let ok = (try decode_term_pane_zstd(blob)).is_ok()
-    ok && term_cell_codepoint(pane, 0u32, 0u32) == 98u32 && term_cell_fg(pane, 0u32, 0u32) == .Default && term_row_text(pane, 0u32).starts_with("boot")
+    ok && heated >= 4u64 && term_cell_codepoint(pane, 0u32, 0u32) == 98u32 && term_cell_fg(pane, 0u32, 0u32) == .Default && term_row_text(pane, 0u32).starts_with("boot")
 }
 
 pub fn banner() -> str {

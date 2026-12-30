@@ -46,3 +46,81 @@ test "TermPane zstd snapshot round-trip restores exact terminal screen and curso
     }
     assert term_cursor_pos(restored) == term_cursor_pos(orig)
 }
+
+test "stdout text and red ANSI stderr bursts inject calibrated heat spikes that attract feeding organisms" {
+    let tape = std.tape.fresh(5150u64)
+    let pane = new_term_pane(40u32, 16u32)
+    let world = init_world(0u64, 40u32, 16u32, mut tape)
+
+    // Idle call does O(1) zero work
+    assert bridge_term_to_heat(mut pane, mut world) == 0u64
+
+    // Write plain text at row 2 (1-based row 3) and bright-red ANSI FAIL at row 10 (1-based row 11)
+    feed_term_bytes(mut pane, std.bytes.of_str("\x1b[3;1Hinfo\x1b[11;1H\x1b[1;31mFAIL\x1b[0m"))
+    let heated = bridge_term_to_heat(mut pane, mut world)
+    assert heated == 8u64
+
+    // Subsequent call after clear_dirty does 0 work
+    assert bridge_term_to_heat(mut pane, mut world) == 0u64
+
+    let untouched_heat = read_heat_at(world, 0.5f32, 5.5f32)
+    let plain_heat = read_heat_at(world, 0.5f32, 2.5f32)
+    let error_heat = read_heat_at(world, 0.5f32, 10.5f32)
+
+    assert untouched_heat == AMBIENT_HEAT
+    assert plain_heat > untouched_heat
+    // Red error flare injects >= 2x more delta than plain text
+    assert (error_heat - AMBIENT_HEAT) >= ((plain_heat - AMBIENT_HEAT) * 2.0f32)
+
+    // Place a feeding organism on row 10 col 0 and verify it harvests the stderr thermal nutrient
+    let feed_genome = nop_genome()
+    feed_genome.code[0u64] = .Feed
+    world.genomes[0u64] = feed_genome
+    world.organisms.push(Organism {
+        x: 0.5f32,
+        y: 10.5f32,
+        vx: 0.0f32,
+        vy: 0.0f32,
+        energy: 1.0f32,
+        genome_idx: 0u32,
+        pc: 0u8,
+    })
+
+    step_vm(mut world, mut tape)
+    assert world.organisms.view_of().energy[0u64] == (1.0f32 + FEED_MAX_BITE)
+    assert read_heat_at(world, 0.5f32, 10.5f32) == (error_heat - FEED_MAX_BITE)
+}
+
+test "RESIZE delta event resamples heat_grid and clamps organism coordinates deterministically" {
+    let tape = std.tape.fresh(6060u64)
+    let pane = new_term_pane(120u32, 40u32)
+    let world = init_world(16u64, 120u32, 40u32, mut tape)
+
+    // Place one organism near bottom-right (118.0, 38.0) and spike heat at (5, 5)
+    world.organisms.push(Organism {
+        x: 118.0f32,
+        y: 38.0f32,
+        vx: 0.0f32,
+        vy: 0.0f32,
+        energy: 1.0f32,
+        genome_idx: 0u32,
+        pc: 0u8,
+    })
+    inject_heat_cell(mut world, 5u32, 5u32, 3.0f32)
+    let preserved_heat = read_heat_at(world, 5.5f32, 5.5f32)
+
+    resize_term_and_world(mut pane, mut world, 80u32, 24u32)
+
+    assert pane.cols == 80u32 && pane.rows == 24u32
+    assert world.cols == 80u32 && world.rows == 24u32
+    assert world.heat_grid.len() == (80u64 * 24u64)
+    assert read_heat_at(world, 5.5f32, 5.5f32) == preserved_heat
+
+    let ro = world.organisms.view_of()
+    for i in 0u64..world.organisms.len() {
+        assert ro.x[i] >= 0.0f32 && ro.x[i] <= 80.0f32
+        assert ro.y[i] >= 0.0f32 && ro.y[i] <= 24.0f32
+    }
+    let last = world.organisms.len() - 1u64
+    assert ro.x[last] == 80.0f32 && ro.y[last] == 24.0f32
+}

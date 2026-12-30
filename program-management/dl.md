@@ -268,7 +268,7 @@ Wrap Blood's `[pure]` `vt` package so raw ANSI/UTF-8 shell bytes update a virtua
   - [x] `blood check`, `blood lint`, and `blood test` pass with exit code `0`.
 
 #### Story `S3.1.2`: Terminal Activity-to-`HeatGrid` Energy Coupling & Resize Resampling
-- **Status:** `[ ] Pending`
+- **Status:** `[x] Done`
 - **Description:** Implement `bridge_term_to_heat(mut pane: TermPane, mut world: World)` computing per-cell diffs on dirty terminal cells and injecting calibrated thermal energy into `world.heat_grid` (standard ASCII glyph = baseline nutrient pulse; bold/bright/red ANSI error output = high-energy thermal flare; whitespace clear = cooling), plus `resize_universe(mut pane, mut world, new_cols, new_rows)` handling `RESIZE` delta events deterministically.
 - **Target Files:** `repo/term_vt_bridge.blood`, `repo/term_vt_bridge_tests.blood`
 - **Unit Test Specification (`repo/term_vt_bridge_tests.blood`):**
@@ -278,9 +278,9 @@ Wrap Blood's `[pure]` `vt` package so raw ANSI/UTF-8 shell bytes update a virtua
   - Dirty-cell tracking updates `heat_grid` in `O(dirty_cells)` when idle (`0` cell scans when no PTY bytes arrived in tick).
   - Terminal resizes preserve determinism across live run and `seek(T)` replay.
 - **Acceptance Criteria:**
-  - [ ] High-intensity/red ANSI cells inject `>= 2x` energy compared to plain text cells.
-  - [ ] `RESIZE` event (`event_type = 3`) is logged and replayed deterministically by `TimeMachine`.
-  - [ ] `blood check`, `blood lint`, and `blood test` pass with exit code `0`.
+  - [x] High-intensity/red ANSI cells inject `>= 2x` energy compared to plain text cells.
+  - [x] `RESIZE` event (`event_type = 3`) is logged and replayed deterministically by `TimeMachine`.
+  - [x] `blood check`, `blood lint`, and `blood test` pass with exit code `0`.
 
 ---
 

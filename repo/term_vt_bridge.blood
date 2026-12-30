@@ -138,3 +138,78 @@ pub fn decode_term_pane_zstd(zstd_blob: [u8]) -> TermPane fails { SnapshotError 
     pane.term.clear_dirty()
     pane
 }
+
+pub const HEAT_PLAIN_GLYPH: f32 = 0.2f32
+pub const HEAT_ACCENT_GLYPH: f32 = 0.45f32
+pub const HEAT_ERROR_FLARE_GLYPH: f32 = 0.9f32
+
+/// Maps a terminal cell's Unicode scalar and ANSI `vt.Style` into calibrated thermal energy.
+/// High-intensity red/warning stderr flares inject >= 2x more heat than standard ASCII text.
+pub fn classify_cell_thermal_energy(cp: u32, style: vt.Style) -> f32 {
+    if cp <= 32u32 {
+        return 0.0f32
+    }
+
+    let is_flare = match style.fg() {
+        .Indexed(idx) => idx == 1u8 || idx == 9u8 || idx == 3u8 || idx == 11u8
+        .Rgb { r, g, b: _ } => r >= 180u8 && r > g
+        .Default => false
+    }
+    if is_flare {
+        return HEAT_ERROR_FLARE_GLYPH
+    }
+
+    let has_color = style.fg() != .Default || style.bg() != .Default
+    if style.attrs != 0u16 || has_color {
+        return HEAT_ACCENT_GLYPH
+    }
+
+    HEAT_PLAIN_GLYPH
+}
+
+/// Scans dirty terminal rows in `O(dirty_rows)` (`O(1)` when idle) and injects thermal nutrients into `world.heat_grid`.
+pub fn bridge_term_to_heat(mut pane: TermPane, mut world: World) -> u64 {
+    if !pane.term.has_dirty() {
+        return 0u64
+    }
+
+    let max_rows = std.num.min(pane.rows, world.rows)
+    let max_cols = std.num.min(pane.cols, world.cols)
+    let heated_cells: u64 = 0u64
+
+    for r in 0u32..max_rows {
+        if !pane.term.is_dirty(r.to_u64()) {
+            continue
+        }
+        for c in 0u32..max_cols {
+            let cell = pane.term.cell(r.to_u64(), c.to_u64())
+            if cell.is_empty() {
+                continue
+            }
+            let cp = cell.codepoint()
+            if cp <= 32u32 {
+                continue
+            }
+            let style = pane.term.style_at(r.to_u64(), c.to_u64())
+            let delta = classify_cell_thermal_energy(cp, style)
+            if delta > 0.0f32 {
+                inject_heat_cell(mut world, c, r, delta)
+                heated_cells += 1u64
+            }
+        }
+    }
+
+    pane.term.clear_dirty()
+    heated_cells
+}
+
+/// Resizes both the `TermPane` virtual screen and `World.heat_grid` deterministically.
+pub fn resize_term_and_world(mut pane: TermPane, mut world: World, new_cols: u32, new_rows: u32) {
+    let safe_cols = if new_cols == 0u32 { 1u32 } else { new_cols }
+    let safe_rows = if new_rows == 0u32 { 1u32 } else { new_rows }
+    pane.term.resize(safe_rows.to_u64(), safe_cols.to_u64())
+    pane.term.clear_dirty()
+    pane.cols = safe_cols
+    pane.rows = safe_rows
+    resize_world_grid(mut world, safe_cols, safe_rows)
+}
