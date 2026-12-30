@@ -91,3 +91,69 @@ test "schema foreign keys and unique (timeline_id, tick) constraints hold" {
         assert (move bad_fk).err() == .Some(.ConstraintViolation)
     }
 }
+
+test "batched delta_events round-trip in strict (tick, seq) order across range queries" {
+    provide { std.sys.MemFs } {
+        let store = open_timeline_store("deltas_test.db")?
+        defer close_timeline_store(move store)
+
+        let tl_id = create_timeline_row(mut store, "main", .None, .None, 99u64, 80u32, 24u32, 0i64)?
+
+        // Insert out-of-order seqs across boundary ticks 120, 142 (4 events), 240, and 241
+        let batch = [
+            DeltaEventRecord { tick: 120u64, seq: 0u32, kind: .PtyOut, payload: std.bytes.of_str("at-120") },
+            DeltaEventRecord { tick: 142u64, seq: 2u32, kind: .Resize, payload: encode_resize_payload(100u32, 30u32) },
+            DeltaEventRecord { tick: 142u64, seq: 0u32, kind: .KeyIn, payload: std.bytes.of_str("ls\n") },
+            DeltaEventRecord { tick: 142u64, seq: 3u32, kind: .MutateInject, payload: encode_heat_inject_payload(5u32, 6u32, 2.5f32) },
+            DeltaEventRecord { tick: 142u64, seq: 1u32, kind: .PtyOut, payload: std.bytes.of_str("file.txt\n") },
+            DeltaEventRecord { tick: 240u64, seq: 0u32, kind: .PtyOut, payload: std.bytes.of_str("at-240") },
+            DeltaEventRecord { tick: 241u64, seq: 0u32, kind: .PtyOut, payload: std.bytes.of_str("after-240") },
+        ]
+
+        let inserted = append_deltas_batch(mut store, tl_id, batch)?
+        assert inserted == 7u64
+
+        // Half-open query (120, 240] must exclude 120 and 241, include 240, and order seq 0,1,2,3
+        let range = load_deltas_range(mut store, tl_id, 120u64, 240u64)?
+        assert range.len() == 5u64
+
+        assert range[0u64].tick == 142u64 && range[0u64].seq == 0u32 && range[0u64].kind == .KeyIn
+        assert range[1u64].tick == 142u64 && range[1u64].seq == 1u32 && range[1u64].kind == .PtyOut
+        assert range[2u64].tick == 142u64 && range[2u64].seq == 2u32 && range[2u64].kind == .Resize
+        assert range[3u64].tick == 142u64 && range[3u64].seq == 3u32 && range[3u64].kind == .MutateInject
+        assert range[4u64].tick == 240u64 && range[4u64].seq == 0u32 && range[4u64].kind == .PtyOut
+
+        let (rc, rr) = decode_resize_payload(range[2u64].payload)?
+        assert rc == 100u32 && rr == 30u32
+
+        let (hx, hy, hd) = decode_heat_inject_payload(range[3u64].payload)?
+        assert hx == 5u32 && hy == 6u32 && hd == 2.5f32
+
+        // Also verify genome_mutations lineage insert
+        let mut_id = record_genome_mutation(mut store, tl_id, 142u64, 1u32, .Some(0u32), starter_genome())?
+        assert mut_id >= 1i64
+    }
+}
+
+test "failed batch rolls back atomically without partial tick writes" {
+    provide { std.sys.MemFs } {
+        let store = open_timeline_store("rollback_test.db")?
+        defer close_timeline_store(move store)
+
+        let tl_id = create_timeline_row(mut store, "main", .None, .None, 1u64, 80u32, 24u32, 0i64)?
+
+        // Third element duplicates (tick=10, seq=0) inside the same batch
+        let bad_batch = [
+            DeltaEventRecord { tick: 10u64, seq: 0u32, kind: .KeyIn, payload: std.bytes.of_str("a") },
+            DeltaEventRecord { tick: 11u64, seq: 0u32, kind: .KeyIn, payload: std.bytes.of_str("b") },
+            DeltaEventRecord { tick: 10u64, seq: 0u32, kind: .KeyIn, payload: std.bytes.of_str("dup") },
+        ]
+
+        let res = try append_deltas_batch(mut store, tl_id, bad_batch)
+        assert (move res).err() == .Some(.ConstraintViolation)
+
+        // Zero rows from the failed transaction may persist
+        let remaining = load_deltas_range(mut store, tl_id, 0u64, 100u64)?
+        assert remaining.is_empty()
+    }
+}

@@ -314,3 +314,179 @@ pub fn load_nearest_keyframe(
         created_at_ms: cell_i64(rs, 0u64, 8u64)?,
     }
 }
+
+@derive(Copy, Eq, Show)
+pub enum DeltaEventKind {
+    PtyOut
+    KeyIn
+    Resize
+    MutateInject
+}
+
+pub fn delta_kind_code(kind: DeltaEventKind) -> i64 {
+    match kind {
+        .PtyOut => 1i64
+        .KeyIn => 2i64
+        .Resize => 3i64
+        .MutateInject => 4i64
+    }
+}
+
+pub fn delta_kind_from_code(code: i64) -> DeltaEventKind fails { StoreError } {
+    match code {
+        1i64 => .PtyOut
+        2i64 => .KeyIn
+        3i64 => .Resize
+        4i64 => .MutateInject
+        _ => fail .CorruptRow
+    }
+}
+
+@derive(Eq, Show)
+pub struct DeltaEventRecord {
+    pub tick: u64
+    pub seq: u32
+    pub kind: DeltaEventKind
+    pub payload: Vec<u8>
+}
+
+pub fn encode_resize_payload(cols: u32, rows: u32) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(8u64)
+    b.push_u32_le(cols)
+    b.push_u32_le(rows)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+pub fn decode_resize_payload(data: [u8]) -> (u32, u32) fails { StoreError } {
+    if data.len != 8u64 {
+        fail .CorruptRow
+    }
+    let c0 = data[0u64].to_u32() | (data[1u64].to_u32() << 8u32) | (data[2u64].to_u32() << 16u32) | (data[3u64].to_u32() << 24u32)
+    let r0 = data[4u64].to_u32() | (data[5u64].to_u32() << 8u32) | (data[6u64].to_u32() << 16u32) | (data[7u64].to_u32() << 24u32)
+    if c0 == 0u32 || r0 == 0u32 {
+        fail .CorruptRow
+    }
+    (c0, r0)
+}
+
+pub fn encode_heat_inject_payload(col: u32, row: u32, delta: f32) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(12u64)
+    b.push_u32_le(col)
+    b.push_u32_le(row)
+    b.push_u32_le(canonical_f32_bits(delta))
+    std.bytes.Bytes.into_vec(move b)
+}
+
+pub fn decode_heat_inject_payload(data: [u8]) -> (u32, u32, f32) fails { StoreError } {
+    if data.len != 12u64 {
+        fail .CorruptRow
+    }
+    let col = data[0u64].to_u32() | (data[1u64].to_u32() << 8u32) | (data[2u64].to_u32() << 16u32) | (data[3u64].to_u32() << 24u32)
+    let row = data[4u64].to_u32() | (data[5u64].to_u32() << 8u32) | (data[6u64].to_u32() << 16u32) | (data[7u64].to_u32() << 24u32)
+    let bits = data[8u64].to_u32() | (data[9u64].to_u32() << 8u32) | (data[10u64].to_u32() << 16u32) | (data[11u64].to_u32() << 24u32)
+    (col, row, std.f32.from_bits(bits))
+}
+
+/// Appends a batch of `DeltaEventRecord`s inside a single atomic `bsqlite` transaction.
+pub fn append_deltas_batch(
+    mut store: TimelineStore,
+    timeline_id: i64,
+    events: [DeltaEventRecord],
+) -> u64 needs { std.sys.Fs } fails { StoreError } {
+    if events.is_empty() {
+        return 0u64
+    }
+
+    store.db.transaction<u64> { mut tx =>
+        for i in 0u64..events.len {
+            let ev = events[i]
+            let params = [
+                bsqlite.OwnedVal.Int(timeline_id),
+                .Int(ev.tick.to_i64()),
+                .Int(ev.seq.to_i64()),
+                .Int(delta_kind_code(ev.kind)),
+                bsqlite.OwnedVal.blob(ev.payload),
+            ]
+            let _ = tx.exec_params(
+                "INSERT INTO delta_events (timeline_id, tick, seq, event_type, payload) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params,
+            )?
+        }
+        events.len
+    } catch {
+        e => fail map_db_err(e)
+    }
+}
+
+/// Loads all `DeltaEventRecord`s for `timeline_id` in the half-open interval `(after_tick, up_to_tick]`
+/// ordered strictly by `(tick ASC, seq ASC)`.
+pub fn load_deltas_range(
+    mut store: TimelineStore,
+    timeline_id: i64,
+    after_tick: u64,
+    up_to_tick: u64,
+) -> Vec<DeltaEventRecord> needs { std.sys.Fs } fails { StoreError } {
+    if up_to_tick <= after_tick {
+        return []
+    }
+
+    let rs = store.db.query_params(
+        "SELECT tick, seq, event_type, payload FROM delta_events WHERE timeline_id = ?1 AND tick > ?2 AND tick <= ?3 ORDER BY tick ASC, seq ASC",
+        [bsqlite.OwnedVal.Int(timeline_id), .Int(after_tick.to_i64()), .Int(up_to_tick.to_i64())],
+    ) catch {
+        e => fail map_db_err(e)
+    }
+
+    let out = Vec.with_capacity<DeltaEventRecord>(rs.len())
+    for r in 0u64..rs.len() {
+        let tick = cell_i64(rs, r, 0u64)?.to_u64()
+        let seq = cell_i64(rs, r, 1u64)?.to_u32()
+        let code = cell_i64(rs, r, 2u64)?
+        let kind = delta_kind_from_code(code)?
+        let payload = cell_blob_vec(rs, r, 3u64)?
+        out.push(DeltaEventRecord {
+            tick,
+            seq,
+            kind,
+            payload,
+        })
+    }
+    out
+}
+
+/// Records an evolutionary genome lineage entry into `genome_mutations`.
+pub fn record_genome_mutation(
+    mut store: TimelineStore,
+    timeline_id: i64,
+    tick: u64,
+    genome_idx: u32,
+    parent_genome_idx: Option<u32>,
+    genome: Genome,
+) -> i64 needs { std.sys.Fs } fails { StoreError } {
+    let raw = std.bytes.Bytes.with_capacity(32u64)
+    for slot in 0u64..GENOME_LEN {
+        let (tag, arg) = encode_op_pair(genome.code[slot])
+        raw.push_byte(tag)
+        raw.push_byte(arg)
+    }
+    let bytecode = std.bytes.Bytes.into_vec(move raw)
+    let parent_val: bsqlite.OwnedVal = match parent_genome_idx {
+        .Some(p) => .Int(p.to_i64())
+        .None => .Null
+    }
+    let params = [
+        bsqlite.OwnedVal.Int(timeline_id),
+        .Int(tick.to_i64()),
+        .Int(genome_idx.to_i64()),
+        parent_val,
+        bsqlite.OwnedVal.blob(bytecode),
+        .Int(1i64),
+    ]
+    let _ = store.db.exec_params(
+        "INSERT INTO genome_mutations (timeline_id, tick, genome_idx, parent_genome_idx, bytecode, population_peak) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params,
+    ) catch {
+        e => fail map_db_err(e)
+    }
+    store.db.last_insert_rowid()
+}

@@ -189,7 +189,7 @@ Wire Blood's pure `bsqlite` package (`blood pkg add bsqlite`) to persist `timeli
   - [x] `blood check`, `blood lint`, and `blood test` pass with exit code `0`.
 
 #### Story `S2.2.2`: Atomic Per-Frame `DeltaEvent` Batching & Ordered Range Queries
-- **Status:** `[ ] Pending`
+- **Status:** `[x] Done`
 - **Description:** Define `DeltaEvent` (`PtyOut`, `KeyIn`, `Resize`, `MutateInject`), implement transactional batch insertion (`append_deltas_batch` inside `db.transaction`) and ordered range retrieval (`load_deltas_range(timeline_id, after_tick, up_to_tick)`) sorted by `(tick ASC, seq ASC)`, plus lineage recording into `genome_mutations`.
 - **Target Files:** `repo/store_db.blood`, `repo/store_db_tests.blood`
 - **Unit Test Specification (`repo/store_db_tests.blood`):**
@@ -199,9 +199,9 @@ Wire Blood's pure `bsqlite` package (`blood pkg add bsqlite`) to persist `timeli
   - 100% atomic per-frame batch commits via `bsqlite.Database.transaction`.
   - Exact `(tick ASC, seq ASC)` replay ordering across all 4 `DeltaEvent` variants.
 - **Acceptance Criteria:**
-  - [ ] Supports `PTY_OUT (1)`, `KEY_IN (2)`, `RESIZE (3)`, and `MUTATE_INJECT (4)`.
-  - [ ] Tested end-to-end under `provide { std.sys.MemFs }`.
-  - [ ] `blood check`, `blood lint`, and `blood test` pass with exit code `0`.
+  - [x] Supports `PTY_OUT (1)`, `KEY_IN (2)`, `RESIZE (3)`, and `MUTATE_INJECT (4)`.
+  - [x] Tested end-to-end under `provide { std.sys.MemFs }`.
+  - [x] `blood check`, `blood lint`, and `blood test` pass with exit code `0`.
 
 ---
 
