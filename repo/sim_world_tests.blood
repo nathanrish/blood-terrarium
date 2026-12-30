@@ -97,3 +97,59 @@ test "genome fixed 16-op layout and equality" {
 test "banner string matches package metadata" {
     assert banner().contains("Project Terrarium")
 }
+
+test "init_world with identical std.Tape seeds produces identical initial worlds" (seed: u64) {
+    let rng_a = std.tape.fresh(seed)
+    let rng_b = std.tape.fresh(seed)
+
+    let w_a = init_world(32u64, 80u32, 24u32, mut rng_a)
+    let w_b = init_world(32u64, 80u32, 24u32, mut rng_b)
+
+    assert w_a.cols == 80u32
+    assert w_a.rows == 24u32
+    assert w_a.tick == 0u64
+    assert w_a.heat_grid.len() == (80u64 * 24u64)
+    assert w_a.organisms.len() == 32u64
+    assert w_a.organisms == w_b.organisms
+    assert w_a.genomes == w_b.genomes
+    assert w_a.heat_grid == w_b.heat_grid
+
+    let view_a = w_a.organisms.view_of()
+    for i in 0u64..w_a.organisms.len() {
+        assert view_a.x[i] >= 0.0f32 && view_a.x[i] <= 80.0f32
+        assert view_a.y[i] >= 0.0f32 && view_a.y[i] <= 24.0f32
+        assert view_a.energy[i] == 1.0f32
+        assert view_a.genome_idx[i].to_u64() < w_a.genomes.len()
+        assert view_a.pc[i] < 16u8
+    }
+}
+
+test "heat_grid coordinate clamping, injection, and non-negative consumption" {
+    let tape = std.tape.fresh(7u64)
+    let w = init_world(4u64, 10u32, 5u32, mut tape)
+
+    // Out-of-bounds negative and positive coordinates clamp safely
+    assert cell_index(10u32, 5u32, -50.0f32, -10.0f32) == 0u64
+    assert cell_index(10u32, 5u32, 999.0f32, 999.0f32) == 49u64
+
+    // Inject heat into bottom-right cell (9, 4)
+    assert read_heat_at(w, 9.5f32, 4.5f32) == AMBIENT_HEAT
+    inject_heat_cell(mut w, 99u32, 99u32, 1.5f32)
+    assert read_heat_at(w, 9.5f32, 4.5f32) == 2.0f32
+
+    // Consume partial bite
+    let b1 = consume_heat_at(mut w, 9.5f32, 4.5f32, 0.75f32)
+    assert b1 == 0.75f32
+    assert read_heat_at(w, 9.5f32, 4.5f32) == 1.25f32
+
+    // Consume larger than available -> clamps cell at 0.0 and returns exact remainder
+    let b2 = consume_heat_at(mut w, 9.5f32, 4.5f32, 10.0f32)
+    assert b2 == 1.25f32
+    assert read_heat_at(w, 9.5f32, 4.5f32) == 0.0f32
+
+    // Further consumption on depleted cell returns 0.0
+    let b3 = consume_heat_at(mut w, 9.5f32, 4.5f32, 0.5f32)
+    assert b3 == 0.0f32
+    assert read_heat_at(w, 9.5f32, 4.5f32) == 0.0f32
+}
+

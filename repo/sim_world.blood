@@ -59,3 +59,100 @@ pub struct Organism {
     pub genome_idx: u32
     pub pc: u8
 }
+
+pub const AMBIENT_HEAT: f32 = 0.5f32
+
+/// Complete deterministic simulation universe for a single terminal pane.
+pub struct World {
+    pub organisms: Organism.SoA
+    pub genomes: Vec<Genome>
+    pub cols: u32
+    pub rows: u32
+    pub heat_grid: Vec<f32>
+    pub tick: u64
+}
+
+/// Maps continuous `(x, y)` coordinates into a clamped row-major cell index.
+pub fn cell_index(cols: u32, rows: u32, x: f32, y: f32) -> u64 {
+    let safe_cols = if cols == 0u32 { 1u32 } else { cols }
+    let safe_rows = if rows == 0u32 { 1u32 } else { rows }
+    let clamped_x = if x <= 0.0f32 || x.is_nan() { 0u32 } else { std.num.min(x.to_u32_sat(), safe_cols - 1u32) }
+    let clamped_y = if y <= 0.0f32 || y.is_nan() { 0u32 } else { std.num.min(y.to_u32_sat(), safe_rows - 1u32) }
+    (clamped_y.to_u64() * safe_cols.to_u64()) + clamped_x.to_u64()
+}
+
+pub fn read_heat_at(w: World, x: f32, y: f32) -> f32 {
+    if w.heat_grid.is_empty() {
+        return 0.0f32
+    }
+    let idx = cell_index(w.cols, w.rows, x, y)
+    w.heat_grid[idx]
+}
+
+pub fn inject_heat_cell(mut w: World, col: u32, row: u32, delta: f32) {
+    if w.heat_grid.is_empty() || delta.is_nan() {
+        return
+    }
+    let safe_col = std.num.min(col, w.cols - 1u32)
+    let safe_row = std.num.min(row, w.rows - 1u32)
+    let idx = (safe_row.to_u64() * w.cols.to_u64()) + safe_col.to_u64()
+    let updated = (w.heat_grid[idx] + delta).max(0.0f32)
+    w.heat_grid[idx] = updated
+}
+
+pub fn consume_heat_at(mut w: World, x: f32, y: f32, max_bite: f32) -> f32 {
+    if w.heat_grid.is_empty() || max_bite <= 0.0f32 || max_bite.is_nan() {
+        return 0.0f32
+    }
+    let idx = cell_index(w.cols, w.rows, x, y)
+    let avail = w.heat_grid[idx].max(0.0f32)
+    let bite = avail.min(max_bite)
+    w.heat_grid[idx] = (avail - bite).max(0.0f32)
+    bite
+}
+
+/// Deterministically initializes a `World` of `count` organisms strictly from `std.Tape`.
+pub fn init_world(count: u64, cols: u32, rows: u32, mut rng: std.Tape) -> World {
+    let safe_cols = if cols == 0u32 { 1u32 } else { cols }
+    let safe_rows = if rows == 0u32 { 1u32 } else { rows }
+    let total_cells = safe_cols.to_u64() * safe_rows.to_u64()
+
+    let genomes: Vec<Genome> = []
+    genomes.push(starter_genome())
+    genomes.push(nop_genome())
+
+    let organisms = Organism.SoA.with_capacity(count)
+    let cols_u64 = safe_cols.to_u64()
+    let rows_u64 = safe_rows.to_u64()
+
+    for _ in 0u64..count {
+        // Sub-cell deterministic spawn offset in [0.0, cols] x [0.0, rows]
+        let cell_x = rng.pick(cols_u64).to_f32()
+        let cell_y = rng.pick(rows_u64).to_f32()
+        let frac_x = rng.pick(100u64).to_f32() * 0.01f32
+        let frac_y = rng.pick(100u64).to_f32() * 0.01f32
+        let spawn_x = (cell_x + frac_x).min(safe_cols.to_f32())
+        let spawn_y = (cell_y + frac_y).min(safe_rows.to_f32())
+        let start_pc = mask_pc(rng.pick(GENOME_LEN).to_u8())
+
+        organisms.push(Organism {
+            x: spawn_x,
+            y: spawn_y,
+            vx: 0.0f32,
+            vy: 0.0f32,
+            energy: 1.0f32,
+            genome_idx: 0u32,
+            pc: start_pc,
+        })
+    }
+
+    World {
+        organisms,
+        genomes,
+        cols: safe_cols,
+        rows: safe_rows,
+        heat_grid: Vec.filled<f32>(total_cells, AMBIENT_HEAT),
+        tick: 0u64,
+    }
+}
+

@@ -43,7 +43,7 @@ Design and implement the cache-aligned Structure-of-Arrays (`@derive(Copy, std.S
   - [x] `blood check`, `blood lint`, and `blood test` pass on `sim_world_tests.blood` with exit code `0`.
 
 #### Story `S1.1.2`: Thermal `HeatGrid` & Deterministic `std.Tape` World Seeding
-- **Status:** `[ ] Pending`
+- **Status:** `[x] Done`
 - **Description:** Implement `World` combining `Organism.SoA`, `Vec<Genome>`, grid dimensions (`cols`, `rows`), flattened row-major `heat_grid: Vec<f32>`, and `tick: u64`. Add coordinate-to-cell mapping, bounded heat injection/consumption/decay helpers, and `init_world(count, cols, rows, mut rng: std.Tape) -> World`.
 - **Target Files:** `repo/sim_world.blood`, `repo/sim_world_tests.blood`
 - **Unit Test Specification (`repo/sim_world_tests.blood`):**
@@ -53,9 +53,9 @@ Design and implement the cache-aligned Structure-of-Arrays (`@derive(Copy, std.S
   - 100% of seeded organisms spawn strictly within `[0.0, cols.to_f32()] x [0.0, rows.to_f32()]` with valid `genome_idx < genomes.len()`.
   - `heat_grid` contains `cols * rows` contiguous `f32` cells with `O(1)` lookup and zero out-of-bounds traps on edge coordinates.
 - **Acceptance Criteria:**
-  - [ ] `init_world` uses `std.Tape` exclusively (zero `std.sys.Random` or `std.sys.Clock` dependencies).
-  - [ ] Out-of-range cell lookups safely clamp to `[0, cols - 1]` and `[0, rows - 1]`.
-  - [ ] `blood check`, `blood lint`, and `blood test` pass all unit and seeded property tests.
+  - [x] `init_world` uses `std.Tape` exclusively (zero `std.sys.Random` or `std.sys.Clock` dependencies).
+  - [x] Out-of-range cell lookups safely clamp to `[0, cols - 1]` and `[0, rows - 1]`.
+  - [x] `blood check`, `blood lint`, and `blood test` pass all unit and seeded property tests.
 
 ---
 

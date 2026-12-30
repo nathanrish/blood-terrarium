@@ -1,14 +1,17 @@
 namespace terrarium
 
 pub fn banner() -> str {
-    let starter = starter_genome()
-    let blank = nop_genome()
-    let wrapped = mask_pc(16u8)
-    let ops = starter.code.len() + blank.code.len() + wrapped.to_u64()
-    "Project Terrarium v0.1.0 (Blood 0.0.27, genome_slots=$ops)\n"
+    let tape = std.tape.fresh(42u64)
+    let w = init_world(8u64, 80u32, 24u32, mut tape)
+    inject_heat_cell(mut w, 0u32, 0u32, 0.25f32)
+    let h = read_heat_at(w, 0.0f32, 0.0f32)
+    let bite = consume_heat_at(mut w, 0.0f32, 0.0f32, 0.1f32)
+    let count = w.organisms.len()
+    "Project Terrarium v0.1.0 (Blood 0.0.27, organisms=$count, heat=$h, bite=$bite)\n"
 }
 
 pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out(banner())?
 }
+
 
