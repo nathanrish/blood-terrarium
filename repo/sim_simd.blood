@@ -3,6 +3,7 @@ namespace terrarium
 pub const FIXED_DT: f32 = 1.0f32 / 120.0f32
 pub const DEFAULT_DRAG: f32 = 0.98f32
 pub const METABOLIC_DECAY_RATE: f32 = 0.05f32
+pub const HEAT_COOL_FACTOR: f32 = 0.995f32
 
 /// Zero-unsafe 8-wide `std.simd.f32x8` kinematics, drag, clamping, and metabolic decay step.
 /// Uses unfused IEEE-754 mul + add in both SIMD lanes and scalar tail for bit-identical parity.
@@ -60,4 +61,42 @@ pub fn step_physics_simd(mut w: World, dt: f32, drag: f32) {
 
         i += 1u64
     }
+}
+
+/// Vectorized 8-wide passive thermal cooling across `w.heat_grid` (zero heap allocations).
+pub fn step_heat_grid(mut w: World, cool_factor: f32) {
+    let n = w.heat_grid.len()
+    if n == 0u64 {
+        return
+    }
+
+    let cool_v = std.simd.f32x8.splat(cool_factor)
+    let zero_v = std.simd.f32x8.splat(0.0f32)
+    let cells = w.heat_grid.slice_mut(0u64, n)
+
+    let i: u64 = 0u64
+    while i + 8u64 <= n {
+        let h = std.simd.f32x8.load_slice(cells, i)
+        let cooled = std.simd.f32x8.max(std.simd.f32x8.mul(h, cool_v), zero_v)
+        std.simd.f32x8.store_slice(cooled, mut cells, i)
+        i += 8u64
+    }
+
+    while i < n {
+        cells[i] = (cells[i] * cool_factor).max(0.0f32)
+        i += 1u64
+    }
+}
+
+/// Official `blood bench` throughput harness for 100,000 organisms + 120x40 thermal grid.
+pub fn bench_step_physics_100k(mut b: std.perf.Bencher) -> u64 {
+    let tape = std.tape.fresh(1337u64)
+    let w = init_world(100_000u64, 120u32, 40u32, mut tape)
+    let steps: u64 = 0u64
+    while b.step() {
+        step_physics_simd(mut w, FIXED_DT, DEFAULT_DRAG)
+        step_heat_grid(mut w, HEAT_COOL_FACTOR)
+        steps = steps.wrapping_add(1u64)
+    }
+    (w.organisms.len().wrapping_add(steps)).black_box()
 }

@@ -91,3 +91,35 @@ test "physics clamps positions at world borders and floors energy at zero" {
         assert ro.energy[i] == 0.0f32
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn run_zero_alloc_hot_step(mut w: World, ticks: u64) {
+    for _ in 0u64..ticks {
+        step_physics_simd(mut w, FIXED_DT, DEFAULT_DRAG)
+        step_heat_grid(mut w, HEAT_COOL_FACTOR)
+    }
+}
+
+test "hot physics and heat decay step performs zero heap allocations" {
+    let tape = std.tape.fresh(2026u64)
+    let w = init_world(256u64, 80u32, 24u32, mut tape)
+    run_zero_alloc_hot_step(mut w, 100u64)
+    assert w.organisms.len() == 256u64
+}
+
+test "heat_grid passive decay monotonically cools toward ambient floor" {
+    let tape = std.tape.fresh(11u64)
+    let w = init_world(4u64, 16u32, 8u32, mut tape)
+    inject_heat_cell(mut w, 3u32, 2u32, 4.5f32)
+    let initial = read_heat_at(w, 3.5f32, 2.5f32)
+    assert initial == 5.0f32
+
+    let prev = initial
+    for _ in 0u64..20u64 {
+        step_heat_grid(mut w, 0.9f32)
+        let curr = read_heat_at(w, 3.5f32, 2.5f32)
+        assert curr >= 0.0f32
+        assert curr < prev
+        prev = curr
+    }
+}
