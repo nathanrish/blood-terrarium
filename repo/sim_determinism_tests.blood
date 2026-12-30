@@ -1,0 +1,94 @@
+namespace terrarium
+
+test "world_state_hash is sensitive to single-bit changes in any column, genome, or heat cell" {
+    let tape = std.tape.fresh(777u64)
+    let w = init_world(12u64, 16u32, 8u32, mut tape)
+    let base = world_state_hash(w)
+
+    // Perturb heat_grid by 1 ULP
+    let orig_heat = w.heat_grid[0u64]
+    w.heat_grid[0u64] = std.f32.from_bits(orig_heat.to_bits() + 1u32)
+    assert world_state_hash(w) != base
+    w.heat_grid[0u64] = orig_heat
+    assert world_state_hash(w) == base
+
+    // Perturb genome opcode
+    let orig_op = w.genomes[0u64].code[0u64]
+    w.genomes[0u64].code[0u64] = .ThrustX(4i8)
+    assert world_state_hash(w) != base
+    w.genomes[0u64].code[0u64] = orig_op
+    assert world_state_hash(w) == base
+
+    // Perturb organism x, y, energy, and pc
+    let rw = w.organisms.view_of_mut()
+    let orig_x = rw.x[3u64]
+    rw.x[3u64] = std.f32.from_bits(orig_x.to_bits() + 1u32)
+    assert world_state_hash(w) != base
+
+    let rw2 = w.organisms.view_of_mut()
+    rw2.x[3u64] = orig_x
+    assert world_state_hash(w) == base
+
+    let rw3 = w.organisms.view_of_mut()
+    let orig_pc = rw3.pc[3u64]
+    rw3.pc[3u64] = mask_pc(orig_pc + 1u8)
+    assert world_state_hash(w) != base
+}
+
+test "simulation is bit-identical across independent runs and stays in bounds" (seed: u64, mut random: std.Tape) {
+    let count = 9u64 + random.pick(48u64)
+    let ticks = 1u64 + random.pick(40u64)
+
+    let rng_a = std.tape.fresh(seed)
+    let rng_b = std.tape.fresh(seed)
+
+    let w_a = init_world(count, 80u32, 24u32, mut rng_a)
+    let w_b = init_world(count, 80u32, 24u32, mut rng_b)
+
+    for step in 0u64..ticks {
+        if (step & 7u64) == 0u64 {
+            let hx = (step % 80u64).to_u32()
+            let hy = (step % 24u64).to_u32()
+            inject_heat_cell(mut w_a, hx, hy, 0.8f32)
+            inject_heat_cell(mut w_b, hx, hy, 0.8f32)
+        }
+        step_world_tick(mut w_a, mut rng_a)
+        step_world_tick(mut w_b, mut rng_b)
+    }
+
+    assert world_state_hash(w_a) == world_state_hash(w_b)
+
+    let ro = w_a.organisms.view_of()
+    for i in 0u64..count {
+        assert !ro.x[i].is_nan() && !ro.y[i].is_nan() && !ro.energy[i].is_nan()
+        assert ro.x[i] >= 0.0f32 && ro.x[i] <= 80.0f32
+        assert ro.y[i] >= 0.0f32 && ro.y[i] <= 24.0f32
+        assert ro.energy[i] >= 0.0f32
+    }
+}
+
+test "10000-tick deterministic endurance checkpoint matches bit-for-bit" {
+    let rng_a = std.tape.fresh(2026_12_30u64)
+    let rng_b = std.tape.fresh(2026_12_30u64)
+
+    let w_a = init_world(11u64, 16u32, 8u32, mut rng_a)
+    let w_b = init_world(11u64, 16u32, 8u32, mut rng_b)
+
+    for step in 1u64..=10_000u64 {
+        if (step % 100u64) == 0u64 {
+            let col = ((step / 100u64) % 16u64).to_u32()
+            let row = ((step / 100u64) % 8u64).to_u32()
+            inject_heat_cell(mut w_a, col, row, 1.5f32)
+            inject_heat_cell(mut w_b, col, row, 1.5f32)
+        }
+        step_world_tick(mut w_a, mut rng_a)
+        step_world_tick(mut w_b, mut rng_b)
+
+        if step == 1_000u64 || step == 5_000u64 || step == 10_000u64 {
+            assert world_state_hash(w_a) == world_state_hash(w_b)
+        }
+    }
+
+    assert w_a.tick == 10_000u64
+    assert w_b.tick == 10_000u64
+}

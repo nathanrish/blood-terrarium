@@ -1,0 +1,88 @@
+namespace terrarium
+
+/// Normalizes `-0.0` to `+0.0` and all NaNs to canonical quiet NaN for cross-platform bit-exactness.
+pub fn canonical_f32_bits(x: f32) -> u32 {
+    if x.is_nan() {
+        return 0x7fc0_0000u32
+    }
+    if x == 0.0f32 {
+        return 0u32
+    }
+    x.to_bits()
+}
+
+/// Encodes one `Op` into a canonical `(tag, arg)` 2-byte pair.
+pub fn encode_op_pair(op: Op) -> (u8, u8) {
+    match op {
+        .Nop => (0u8, 0u8)
+        .SenseHeat => (1u8, 0u8)
+        .ThrustX(dx) => (2u8, dx.to_u8())
+        .ThrustY(dy) => (3u8, dy.to_u8())
+        .Feed => (4u8, 0u8)
+        .JmpIfLow(target) => (5u8, mask_pc(target))
+        .Mutate => (6u8, 0u8)
+    }
+}
+
+/// Executes one complete simulation tick (VM -> SIMD kinematics -> thermal cooling).
+pub fn step_world_tick(mut w: World, mut rng: std.Tape) {
+    step_vm(mut w, mut rng)
+    step_physics_simd(mut w, FIXED_DT, DEFAULT_DRAG)
+    step_heat_grid(mut w, HEAT_COOL_FACTOR)
+}
+
+/// Computes a canonical little-endian 32-byte `std.hash.Blake3` digest over the entire `World`.
+pub fn world_state_hash(w: World) -> [u8; 32] {
+    let hasher = std.hash.Blake3.new()
+    let scratch = std.bytes.Bytes.with_capacity(4_096u64)
+
+    scratch.push_str("TRHASH01")
+    scratch.push_u64_le(w.tick)
+    scratch.push_u32_le(w.cols)
+    scratch.push_u32_le(w.rows)
+    scratch.push_u64_le(w.heat_grid.len())
+    scratch.push_u64_le(w.genomes.len())
+    scratch.push_u64_le(w.organisms.len())
+
+    for idx in 0u64..w.heat_grid.len() {
+        scratch.push_u32_le(canonical_f32_bits(w.heat_grid[idx]))
+        if scratch.len() >= 3_072u64 {
+            hasher.update(scratch.view_of())
+            scratch.clear()
+        }
+    }
+
+    for g_idx in 0u64..w.genomes.len() {
+        let g = w.genomes[g_idx]
+        for slot in 0u64..GENOME_LEN {
+            let (tag, arg) = encode_op_pair(g.code[slot])
+            scratch.push_byte(tag)
+            scratch.push_byte(arg)
+        }
+        if scratch.len() >= 3_072u64 {
+            hasher.update(scratch.view_of())
+            scratch.clear()
+        }
+    }
+
+    let ro = w.organisms.view_of()
+    for i in 0u64..w.organisms.len() {
+        scratch.push_u32_le(canonical_f32_bits(ro.x[i]))
+        scratch.push_u32_le(canonical_f32_bits(ro.y[i]))
+        scratch.push_u32_le(canonical_f32_bits(ro.vx[i]))
+        scratch.push_u32_le(canonical_f32_bits(ro.vy[i]))
+        scratch.push_u32_le(canonical_f32_bits(ro.energy[i]))
+        scratch.push_u32_le(ro.genome_idx[i])
+        scratch.push_byte(ro.pc[i])
+        if scratch.len() >= 3_072u64 {
+            hasher.update(scratch.view_of())
+            scratch.clear()
+        }
+    }
+
+    if !scratch.is_empty() {
+        hasher.update(scratch.view_of())
+    }
+
+    hasher.finish()
+}

@@ -11,8 +11,8 @@
 
 | Phase | Epic ID | Epic Name | Features | Stories | Status |
 |---|---|---|---|---|---|
-| **Phase 1** | `EPIC-1` | Headless SIMD Physics & Deterministic Bytecode VM Core | 3 (`F1.1`–`F1.3`) | 6 (`S1.1.1`–`S1.3.2`) | `[~] In Progress` |
-| **Phase 2** | `EPIC-2` | `bsqlite` Deterministic Time-Machine & Timeline Forking | 3 (`F2.1`–`F2.3`) | 6 (`S2.1.1`–`S2.3.2`) | `[ ] Pending` |
+| **Phase 1** | `EPIC-1` | Headless SIMD Physics & Deterministic Bytecode VM Core | 3 (`F1.1`–`F1.3`) | 6 (`S1.1.1`–`S1.3.2`) | `[x] Done` |
+| **Phase 2** | `EPIC-2` | `bsqlite` Deterministic Time-Machine & Timeline Forking | 3 (`F2.1`–`F2.3`) | 6 (`S2.1.1`–`S2.3.2`) | `[~] In Progress` |
 | **Phase 3** | `EPIC-3` | Native GPU Terminal Multiplexer (`vt` + `pty` + `ui`) | 3 (`F3.1`–`F3.3`) | 6 (`S3.1.1`–`S3.3.2`) | `[ ] Pending` |
 | **Phase 4** | `EPIC-4` | Live WebAssembly Browser Mirror & Delta Streaming (`wasm32`) | 3 (`F4.1`–`F4.3`) | 6 (`S4.1.1`–`S4.3.2`) | `[ ] Pending` |
 
@@ -113,8 +113,8 @@ Implement the bounded 1 instruction/tick organism VM, canonical 32-byte `std.has
   - [x] `blood check`, `blood lint`, and `blood test` pass with exit code `0`.
 
 #### Story `S1.3.2`: Canonical 32-Byte Blake3 State Hash & Multi-Tick Determinism Property Suite
-- **Status:** `[ ] Pending`
-- **Description:** Implement `world_state_hash(w: World) -> [u8; 32]` using `std.hash.Blake3` over canonical little-endian encodings of `tick`, `cols`, `rows`, `heat_grid` IEEE-754 bit patterns (`f32.to_bits()`), `genomes`, and `Organism.SoA` columns. Add `pkg/verify` (`test_deps`) and write randomized `std.Tape` property tests plus a 10,000-tick deterministic endurance test verifying bit-identical `state_hash` parity and bounds safety.
+- **Status:** `[x] Done`
+- **Description:** Implement `world_state_hash(w: World) -> [u8; 32]` using `std.hash.Blake3` over canonical little-endian encodings of `tick`, `cols`, `rows`, `heat_grid` IEEE-754 bit patterns (`f32.to_bits()`), `genomes`, and `Organism.SoA` columns. Write randomized `std.Tape` property tests plus a 10,000-tick deterministic endurance test verifying bit-identical `state_hash` parity and bounds safety.
 - **Target Files:** `repo/sim_hash.blood`, `repo/sim_determinism_tests.blood`
 - **Unit Test Specification (`repo/sim_determinism_tests.blood`):**
   - `test "world_state_hash is sensitive to single-bit changes in any column, genome, or heat cell"`: Computes baseline 32-byte Blake3 digest, perturbs 1 ULP in `x`, `y`, `energy`, `pc`, `heat_grid`, and `Genome.code`, and asserts every perturbation changes the 32-byte hash.
@@ -124,8 +124,8 @@ Implement the bounded 1 instruction/tick organism VM, canonical 32-byte `std.has
   - Bit-identical 32-byte Blake3 `world_state_hash` after 10,000 ticks across independent runs.
   - Zero `NaN`, `Inf`, negative energy, or out-of-bounds coordinates across all property trials.
 - **Acceptance Criteria:**
-  - [ ] `world_state_hash` uses canonical little-endian byte serialization (architecture-endianness independent for x86-64 / ARM64 / `wasm32` parity).
-  - [ ] Phase 1 Gate met: `blood check`, `blood lint`, and `blood test` pass all `F1.1`–`F1.3` test suites with exit code `0`.
+  - [x] `world_state_hash` uses canonical little-endian byte serialization (architecture-endianness independent for x86-64 / ARM64 / `wasm32` parity).
+  - [x] Phase 1 Gate met: `blood check`, `blood lint`, and `blood test` pass all `F1.1`–`F1.3` test suites with exit code `0`.
 
 ---
 

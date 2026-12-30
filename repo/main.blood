@@ -4,13 +4,13 @@ pub fn banner() -> str {
     let tape = std.tape.fresh(42u64)
     let w = init_world(16u64, 80u32, 24u32, mut tape)
     inject_heat_cell(mut w, 0u32, 0u32, 0.25f32)
-    step_vm(mut w, mut tape)
-    step_physics_simd(mut w, FIXED_DT, DEFAULT_DRAG)
-    step_heat_grid(mut w, HEAT_COOL_FACTOR)
+    step_world_tick(mut w, mut tape)
+    let digest = world_state_hash(w)
+    let d0 = digest[0u64]
     let h = read_heat_at(w, 0.0f32, 0.0f32)
     let bite = consume_heat_at(mut w, 0.0f32, 0.0f32, 0.1f32)
     let count = w.organisms.len()
-    "Project Terrarium v0.1.0 (Blood 0.0.27, organisms=$count, heat=$h, bite=$bite)\n"
+    "Project Terrarium v0.1.0 (Blood 0.0.27, organisms=$count, heat=$h, bite=$bite, h0=$d0)\n"
 }
 
 pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
