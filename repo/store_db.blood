@@ -1,0 +1,316 @@
+namespace terrarium
+
+@derive(Copy, Eq, Show)
+pub enum StoreError {
+    DbError
+    ConstraintViolation
+    NotFound
+    CorruptRow
+    Snapshot(SnapshotError)
+}
+
+@derive(Eq, Show)
+pub struct TimelineRecord {
+    pub id: i64
+    pub name: str
+    pub parent_timeline_id: Option<i64>
+    pub fork_tick: Option<u64>
+    pub initial_seed: u64
+    pub cols: u32
+    pub rows: u32
+    pub created_at_ms: i64
+}
+
+pub struct KeyframeRecord {
+    pub id: i64
+    pub timeline_id: i64
+    pub tick: u64
+    pub state_hash: [u8; 32]
+    pub tape_state: Vec<u8>
+    pub world_blob_zstd: Vec<u8>
+    pub vt_blob_zstd: Vec<u8>
+    pub organism_count: u64
+    pub created_at_ms: i64
+}
+
+/// Linear handle wrapping `bsqlite.Database` so callers cannot leak open DB connections.
+pub linear struct TimelineStore {
+    pub db: bsqlite.Database
+}
+
+priv fn map_db_err(e: bsqlite.Error) -> StoreError {
+    match e {
+        .Constraint => .ConstraintViolation
+        .NotFound => .NotFound
+        _ => .DbError
+    }
+}
+
+priv fn exec_ddl(mut db: bsqlite.Database, sql: str) needs { std.sys.Fs } fails { StoreError } {
+    let _ = db.exec(sql) catch {
+        e => fail map_db_err(e)
+    }
+}
+
+pub fn init_store_schema(mut db: bsqlite.Database) needs { std.sys.Fs } fails { StoreError } {
+    exec_ddl(mut db, "PRAGMA journal_mode = WAL")?
+    exec_ddl(mut db, "PRAGMA synchronous = NORMAL")?
+    exec_ddl(mut db, "PRAGMA foreign_keys = ON")?
+
+    exec_ddl(mut db, """
+        CREATE TABLE IF NOT EXISTS timelines (
+            id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+            name                TEXT    NOT NULL,
+            parent_timeline_id  INTEGER REFERENCES timelines(id) ON DELETE SET NULL,
+            fork_tick           INTEGER,
+            initial_seed        INTEGER NOT NULL,
+            cols                INTEGER NOT NULL CHECK (cols > 0),
+            rows                INTEGER NOT NULL CHECK (rows > 0),
+            created_at_ms       INTEGER NOT NULL,
+            CHECK (
+                (parent_timeline_id IS NULL AND fork_tick IS NULL) OR
+                (parent_timeline_id IS NOT NULL AND fork_tick IS NOT NULL AND fork_tick >= 0)
+            )
+        )
+    """)?
+
+    exec_ddl(mut db, """
+        CREATE TABLE IF NOT EXISTS keyframes (
+            id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+            timeline_id         INTEGER NOT NULL REFERENCES timelines(id) ON DELETE CASCADE,
+            tick                INTEGER NOT NULL CHECK (tick >= 0),
+            state_hash          BLOB    NOT NULL,
+            tape_state          BLOB    NOT NULL,
+            world_blob_zstd     BLOB    NOT NULL,
+            vt_blob_zstd        BLOB    NOT NULL,
+            organism_count      INTEGER NOT NULL CHECK (organism_count >= 0),
+            created_at_ms       INTEGER NOT NULL,
+            UNIQUE (timeline_id, tick)
+        )
+    """)?
+
+    exec_ddl(mut db, """
+        CREATE TABLE IF NOT EXISTS delta_events (
+            id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+            timeline_id         INTEGER NOT NULL REFERENCES timelines(id) ON DELETE CASCADE,
+            tick                INTEGER NOT NULL CHECK (tick >= 0),
+            seq                 INTEGER NOT NULL CHECK (seq >= 0),
+            event_type          INTEGER NOT NULL CHECK (event_type IN (1, 2, 3, 4)),
+            payload             BLOB    NOT NULL,
+            UNIQUE (timeline_id, tick, seq)
+        )
+    """)?
+
+    exec_ddl(mut db, """
+        CREATE TABLE IF NOT EXISTS genome_mutations (
+            id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+            timeline_id         INTEGER NOT NULL REFERENCES timelines(id) ON DELETE CASCADE,
+            tick                INTEGER NOT NULL CHECK (tick >= 0),
+            genome_idx          INTEGER NOT NULL CHECK (genome_idx >= 0),
+            parent_genome_idx   INTEGER,
+            bytecode            BLOB    NOT NULL,
+            population_peak     INTEGER NOT NULL DEFAULT 1
+        )
+    """)?
+
+    exec_ddl(mut db, "CREATE INDEX IF NOT EXISTS idx_keyframes_seek ON keyframes (timeline_id, tick DESC)")?
+    exec_ddl(mut db, "CREATE INDEX IF NOT EXISTS idx_deltas_replay ON delta_events (timeline_id, tick ASC, seq ASC)")?
+    exec_ddl(mut db, "CREATE INDEX IF NOT EXISTS idx_timelines_parent ON timelines (parent_timeline_id, fork_tick)")?
+    exec_ddl(mut db, "CREATE INDEX IF NOT EXISTS idx_mutations_timeline ON genome_mutations (timeline_id, tick DESC)")?
+}
+
+/// Opens (or creates) a `bsqlite` timeline database at `path` and migrates `ERD.sql`.
+pub fn open_timeline_store(path: str) -> TimelineStore needs { std.sys.Fs } fails { StoreError } {
+    let db = bsqlite.Database.open_rw(path) catch {
+        e => fail map_db_err(e)
+    }
+    match try init_store_schema(mut db) {
+        .Ok(_) => TimelineStore { db }
+        .Err(err) => {
+            bsqlite.Database.close(move db)
+            fail err
+        }
+    }
+}
+
+/// Closes a `TimelineStore` cleanly, consuming its linear `bsqlite.Database` handle.
+pub fn close_timeline_store(move store: TimelineStore) needs { std.sys.Fs } {
+    let TimelineStore { db } = store
+    bsqlite.Database.close(move db)
+}
+
+priv fn cell_i64(rows: bsqlite.RowSet, row: u64, col: u64) -> i64 fails { StoreError } {
+    let .Some(val) = rows.cell(row, col) else { fail .CorruptRow }
+    let .Some(n) = val.as_i64() else { fail .CorruptRow }
+    n
+}
+
+priv fn cell_opt_i64(rows: bsqlite.RowSet, row: u64, col: u64) -> Option<i64> fails { StoreError } {
+    let .Some(val) = rows.cell(row, col) else { fail .CorruptRow }
+    if val.is_null() {
+        return .None
+    }
+    let .Some(n) = val.as_i64() else { fail .CorruptRow }
+    .Some(n)
+}
+
+priv fn cell_str(rows: bsqlite.RowSet, row: u64, col: u64) -> str fails { StoreError } {
+    let .Some(val) = rows.cell(row, col) else { fail .CorruptRow }
+    let .Some(s) = val.as_str() else { fail .CorruptRow }
+    s
+}
+
+priv fn cell_blob_vec(rows: bsqlite.RowSet, row: u64, col: u64) -> Vec<u8> fails { StoreError } {
+    let .Some(val) = rows.cell(row, col) else { fail .CorruptRow }
+    let .Some(b) = val.as_blob() else { fail .CorruptRow }
+    b.to_vec()
+}
+
+priv fn cell_hash32(rows: bsqlite.RowSet, row: u64, col: u64) -> [u8; 32] fails { StoreError } {
+    let .Some(val) = rows.cell(row, col) else { fail .CorruptRow }
+    let .Some(b) = val.as_blob() else { fail .CorruptRow }
+    if b.len != 32u64 {
+        fail .CorruptRow
+    }
+    let out = [0u8; 32]
+    for i in 0u64..32u64 {
+        out[i] = b[i]
+    }
+    out
+}
+
+/// Inserts a root or forked timeline row and returns its auto-assigned `timeline_id`.
+pub fn create_timeline_row(
+    mut store: TimelineStore,
+    name: str,
+    parent_timeline_id: Option<i64>,
+    fork_tick: Option<u64>,
+    initial_seed: u64,
+    cols: u32,
+    rows: u32,
+    created_at_ms: i64,
+) -> i64 needs { std.sys.Fs } fails { StoreError } {
+    let parent_val: bsqlite.OwnedVal = match parent_timeline_id {
+        .Some(pid) => .Int(pid)
+        .None => .Null
+    }
+    let fork_val: bsqlite.OwnedVal = match fork_tick {
+        .Some(ft) => .Int(ft.to_i64())
+        .None => .Null
+    }
+
+    let params = [
+        bsqlite.OwnedVal.text(name),
+        parent_val,
+        fork_val,
+        .Int(initial_seed.cast_signed()),
+        .Int(cols.to_i64()),
+        .Int(rows.to_i64()),
+        .Int(created_at_ms),
+    ]
+
+    let _ = store.db.exec_params(
+        "INSERT INTO timelines (name, parent_timeline_id, fork_tick, initial_seed, cols, rows, created_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params,
+    ) catch {
+        e => fail map_db_err(e)
+    }
+
+    store.db.last_insert_rowid()
+}
+
+pub fn get_timeline_row(mut store: TimelineStore, timeline_id: i64) -> TimelineRecord needs { std.sys.Fs } fails { StoreError } {
+    let rs = store.db.query_params(
+        "SELECT id, name, parent_timeline_id, fork_tick, initial_seed, cols, rows, created_at_ms FROM timelines WHERE id = ?1",
+        [.Int(timeline_id)],
+    ) catch {
+        e => fail map_db_err(e)
+    }
+
+    if rs.is_empty() {
+        fail .NotFound
+    }
+
+    let id = cell_i64(rs, 0u64, 0u64)?
+    let name = cell_str(rs, 0u64, 1u64)?
+    let parent_id = cell_opt_i64(rs, 0u64, 2u64)?
+    let fork_opt_i64 = cell_opt_i64(rs, 0u64, 3u64)?
+    let fork_tick: Option<u64> = match fork_opt_i64 {
+        .Some(ft) => .Some(ft.to_u64())
+        .None => .None
+    }
+    let seed = cell_i64(rs, 0u64, 4u64)?.to_u64()
+    let cols = cell_i64(rs, 0u64, 5u64)?.to_u32()
+    let rows = cell_i64(rs, 0u64, 6u64)?.to_u32()
+    let created_at_ms = cell_i64(rs, 0u64, 7u64)?
+
+    TimelineRecord {
+        id,
+        name,
+        parent_timeline_id: parent_id,
+        fork_tick,
+        initial_seed: seed,
+        cols,
+        rows,
+        created_at_ms,
+    }
+}
+
+/// Inserts a compressed keyframe row for `(timeline_id, tick)`.
+pub fn insert_keyframe_row(
+    mut store: TimelineStore,
+    timeline_id: i64,
+    tick: u64,
+    kf: CompressedKeyframePayload,
+    created_at_ms: i64,
+) -> i64 needs { std.sys.Fs } fails { StoreError } {
+    let params = [
+        bsqlite.OwnedVal.Int(timeline_id),
+        .Int(tick.to_i64()),
+        bsqlite.OwnedVal.blob(kf.state_hash),
+        bsqlite.OwnedVal.blob(kf.tape_state),
+        bsqlite.OwnedVal.blob(kf.world_blob_zstd),
+        bsqlite.OwnedVal.blob(kf.vt_blob_zstd),
+        .Int(kf.organism_count.to_i64()),
+        .Int(created_at_ms),
+    ]
+
+    let _ = store.db.exec_params(
+        "INSERT INTO keyframes (timeline_id, tick, state_hash, tape_state, world_blob_zstd, vt_blob_zstd, organism_count, created_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params,
+    ) catch {
+        e => fail map_db_err(e)
+    }
+
+    store.db.last_insert_rowid()
+}
+
+/// Loads the nearest keyframe on `timeline_id` with `tick <= target_tick` via `idx_keyframes_seek`.
+pub fn load_nearest_keyframe(
+    mut store: TimelineStore,
+    timeline_id: i64,
+    target_tick: u64,
+) -> KeyframeRecord needs { std.sys.Fs } fails { StoreError } {
+    let rs = store.db.query_params(
+        "SELECT id, timeline_id, tick, state_hash, tape_state, world_blob_zstd, vt_blob_zstd, organism_count, created_at_ms FROM keyframes WHERE timeline_id = ?1 AND tick <= ?2 ORDER BY tick DESC LIMIT 1",
+        [.Int(timeline_id), .Int(target_tick.to_i64())],
+    ) catch {
+        e => fail map_db_err(e)
+    }
+
+    if rs.is_empty() {
+        fail .NotFound
+    }
+
+    KeyframeRecord {
+        id: cell_i64(rs, 0u64, 0u64)?,
+        timeline_id: cell_i64(rs, 0u64, 1u64)?,
+        tick: cell_i64(rs, 0u64, 2u64)?.to_u64(),
+        state_hash: cell_hash32(rs, 0u64, 3u64)?,
+        tape_state: cell_blob_vec(rs, 0u64, 4u64)?,
+        world_blob_zstd: cell_blob_vec(rs, 0u64, 5u64)?,
+        vt_blob_zstd: cell_blob_vec(rs, 0u64, 6u64)?,
+        organism_count: cell_i64(rs, 0u64, 7u64)?.to_u64(),
+        created_at_ms: cell_i64(rs, 0u64, 8u64)?,
+    }
+}

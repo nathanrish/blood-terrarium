@@ -1,12 +1,30 @@
 namespace terrarium
 
+pub fn store_self_check() -> bool {
+    provide { std.sys.MemFs } {
+        let res = try {
+            let store = open_timeline_store("boot_check.db")?
+            defer close_timeline_store(move store)
+            let tl_id = create_timeline_row(mut store, "boot", .None, .None, 42u64, 80u32, 24u32, 0i64)?
+            let tl = get_timeline_row(mut store, tl_id)?
+            let tape = std.tape.fresh(tl.initial_seed)
+            let w = init_world(4u64, tl.cols, tl.rows, mut tape)
+            let kf = pack_world_keyframe_zstd(w, tape, [])
+            let _ = insert_keyframe_row(mut store, tl_id, 0u64, kf, 0i64)?
+            let loaded = load_nearest_keyframe(mut store, tl_id, 0u64)?
+            loaded.tick == 0u64
+        }
+        res.unwrap_or(false)
+    }
+}
+
 pub fn banner() -> str {
     let tape = std.tape.fresh(42u64)
     let w = init_world(16u64, 80u32, 24u32, mut tape)
     inject_heat_cell(mut w, 0u32, 0u32, 0.25f32)
     step_world_tick(mut w, mut tape)
     let kf = pack_world_keyframe_zstd(w, tape, [])
-    let restored_ok = (try unpack_world_keyframe_zstd(kf.state_hash, kf.tape_state, kf.world_blob_zstd, MAX_SNAPSHOT_UNCOMPRESSED_BYTES)).is_ok() && (try decompress_blob_zstd(kf.vt_blob_zstd, 64u64)).is_ok()
+    let restored_ok = (try unpack_world_keyframe_zstd(kf.state_hash, kf.tape_state, kf.world_blob_zstd, MAX_SNAPSHOT_UNCOMPRESSED_BYTES)).is_ok() && (try decompress_blob_zstd(kf.vt_blob_zstd, 64u64)).is_ok() && store_self_check()
     let digest = world_state_hash(w)
     let d0 = digest[0u64]
     let h = read_heat_at(w, 0.0f32, 0.0f32)

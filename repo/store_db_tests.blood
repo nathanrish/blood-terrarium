@@ -1,0 +1,93 @@
+namespace terrarium
+
+test "TimelineStore initializes schema and persists keyframes in MemFs" {
+    provide { std.sys.MemFs } {
+        let store = open_timeline_store("terrarium_test.db")?
+        defer close_timeline_store(move store)
+
+        let tl_id = create_timeline_row(
+            mut store,
+            "root",
+            .None,
+            .None,
+            0xdead_beef_cafe_babeu64,
+            80u32,
+            24u32,
+            1_700_000_000_000i64,
+        )?
+
+        let tl = get_timeline_row(mut store, tl_id)?
+        assert tl.name == "root"
+        assert tl.parent_timeline_id == .None
+        assert tl.fork_tick == .None
+        assert tl.initial_seed == 0xdead_beef_cafe_babeu64
+        assert tl.cols == 80u32
+        assert tl.rows == 24u32
+
+        // Persist keyframes at ticks 0, 120, and 240
+        let rng = std.tape.fresh(tl.initial_seed)
+        let w = init_world(16u64, 80u32, 24u32, mut rng)
+
+        let kf0 = pack_world_keyframe_zstd(w, rng, std.bytes.of_str("vt0"))
+        let hash0 = kf0.state_hash
+        let _ = insert_keyframe_row(mut store, tl_id, 0u64, kf0, 100i64)?
+
+        for _ in 0u64..120u64 {
+            step_world_tick(mut w, mut rng)
+        }
+        let kf120 = pack_world_keyframe_zstd(w, rng, std.bytes.of_str("vt120"))
+        let hash120 = kf120.state_hash
+        let _ = insert_keyframe_row(mut store, tl_id, 120u64, kf120, 200i64)?
+
+        for _ in 0u64..120u64 {
+            step_world_tick(mut w, mut rng)
+        }
+        let kf240 = pack_world_keyframe_zstd(w, rng, std.bytes.of_str("vt240"))
+        let hash240 = kf240.state_hash
+        let _ = insert_keyframe_row(mut store, tl_id, 240u64, kf240, 300i64)?
+
+        // Nearest keyframe queries
+        let seek59 = load_nearest_keyframe(mut store, tl_id, 59u64)?
+        assert seek59.tick == 0u64
+        assert seek59.state_hash == hash0
+
+        let seek120 = load_nearest_keyframe(mut store, tl_id, 120u64)?
+        assert seek120.tick == 120u64
+        assert seek120.state_hash == hash120
+
+        let seek239 = load_nearest_keyframe(mut store, tl_id, 239u64)?
+        assert seek239.tick == 120u64
+        assert seek239.state_hash == hash120
+
+        let seek500 = load_nearest_keyframe(mut store, tl_id, 500u64)?
+        assert seek500.tick == 240u64
+        assert seek500.state_hash == hash240
+    }
+}
+
+test "schema foreign keys and unique (timeline_id, tick) constraints hold" {
+    provide { std.sys.MemFs } {
+        let store = open_timeline_store("constraints.db")?
+        defer close_timeline_store(move store)
+
+        let tl_id = create_timeline_row(mut store, "main", .None, .None, 1u64, 80u32, 24u32, 0i64)?
+        let rng = std.tape.fresh(1u64)
+        let w = init_world(4u64, 80u32, 24u32, mut rng)
+        let kf = pack_world_keyframe_zstd(w, rng, [])
+
+        let _ = insert_keyframe_row(mut store, tl_id, 0u64, kf, 10i64)?
+
+        // Duplicate (timeline_id, tick) must violate UNIQUE constraint
+        let kf_dup = pack_world_keyframe_zstd(w, rng, [])
+        let dup_res = try insert_keyframe_row(mut store, tl_id, 0u64, kf_dup, 20i64)
+        assert (move dup_res).err() == .Some(.ConstraintViolation)
+
+        // Invalid timeline CHECK: parent_timeline_id = Some, fork_tick = None
+        let bad_fork = try create_timeline_row(mut store, "bad", .Some(tl_id), .None, 1u64, 80u32, 24u32, 0i64)
+        assert (move bad_fork).err() == .Some(.ConstraintViolation)
+
+        // Non-existent parent_timeline_id = 9999 must violate FOREIGN KEY constraint
+        let bad_fk = try create_timeline_row(mut store, "orphan", .Some(9999i64), .Some(0u64), 1u64, 80u32, 24u32, 0i64)
+        assert (move bad_fk).err() == .Some(.ConstraintViolation)
+    }
+}

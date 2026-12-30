@@ -174,7 +174,7 @@ Serialize and deserialize `World` (`Organism.SoA`, `genomes`, `heat_grid`), term
 Wire Blood's pure `bsqlite` package (`blood pkg add bsqlite`) to persist `timelines`, `keyframes`, `delta_events`, and `genome_mutations` following `ERD.sql`.
 
 #### Story `S2.2.1`: `bsqlite` Schema Migration & Timeline / Keyframe CRUD Repository
-- **Status:** `[ ] Pending`
+- **Status:** `[x] Done`
 - **Description:** Add `bsqlite` dependency to `repo/package.blood`, embed the `ERD.sql` DDL (`timelines`, `keyframes`, `delta_events`, `genome_mutations` + seek/replay indexes), and implement `TimelineStore.open(path)` (`needs { std.sys.Fs }`), `create_timeline`, `insert_keyframe`, and `load_nearest_keyframe(timeline_id, target_tick)`.
 - **Target Files:** `repo/package.blood`, `repo/store_db.blood`, `repo/store_db_tests.blood`
 - **Unit Test Specification (`repo/store_db_tests.blood`):**
@@ -184,9 +184,9 @@ Wire Blood's pure `bsqlite` package (`blood pkg add bsqlite`) to persist `timeli
   - Full SQLite schema + 4 indexes execute cleanly inside `provide { std.sys.MemFs }` with zero real disk files created during unit tests.
   - `load_nearest_keyframe` resolves in a single indexed backward query (`ORDER BY tick DESC LIMIT 1`).
 - **Acceptance Criteria:**
-  - [ ] `ERD.sql` tables and `CHECK`/`UNIQUE` constraints are enforced (`PRAGMA foreign_keys = ON`).
-  - [ ] All DB operations declare `needs { std.sys.Fs }` and propagate typed errors cleanly.
-  - [ ] `blood check`, `blood lint`, and `blood test` pass with exit code `0`.
+  - [x] `ERD.sql` tables and `CHECK`/`UNIQUE` constraints are enforced (`PRAGMA foreign_keys = ON`).
+  - [x] All DB operations declare `needs { std.sys.Fs }` and propagate typed errors cleanly.
+  - [x] `blood check`, `blood lint`, and `blood test` pass with exit code `0`.
 
 #### Story `S2.2.2`: Atomic Per-Frame `DeltaEvent` Batching & Ordered Range Queries
 - **Status:** `[ ] Pending`
