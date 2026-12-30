@@ -1,0 +1,63 @@
+namespace terrarium
+
+pub const FIXED_DT: f32 = 1.0f32 / 120.0f32
+pub const DEFAULT_DRAG: f32 = 0.98f32
+pub const METABOLIC_DECAY_RATE: f32 = 0.05f32
+
+/// Zero-unsafe 8-wide `std.simd.f32x8` kinematics, drag, clamping, and metabolic decay step.
+/// Uses unfused IEEE-754 mul + add in both SIMD lanes and scalar tail for bit-identical parity.
+pub fn step_physics_simd(mut w: World, dt: f32, drag: f32) {
+    let n = w.organisms.len()
+    if n == 0u64 {
+        return
+    }
+
+    let cols_max = w.cols.to_f32()
+    let rows_max = w.rows.to_f32()
+    let decay = METABOLIC_DECAY_RATE * dt
+
+    let dt_v = std.simd.f32x8.splat(dt)
+    let drag_v = std.simd.f32x8.splat(drag)
+    let decay_v = std.simd.f32x8.splat(decay)
+    let zero_v = std.simd.f32x8.splat(0.0f32)
+
+    let rw = w.organisms.view_of_mut()
+    let i: u64 = 0u64
+
+    while i + 8u64 <= n {
+        let x = std.simd.f32x8.load_slice(rw.x, i)
+        let y = std.simd.f32x8.load_slice(rw.y, i)
+        let vx = std.simd.f32x8.mul(std.simd.f32x8.load_slice(rw.vx, i), drag_v)
+        let vy = std.simd.f32x8.mul(std.simd.f32x8.load_slice(rw.vy, i), drag_v)
+        let e_raw = std.simd.f32x8.sub(std.simd.f32x8.load_slice(rw.energy, i), decay_v)
+        let e_next = std.simd.f32x8.max(e_raw, zero_v)
+
+        let nx = std.simd.f32x8.clamp(std.simd.f32x8.add(x, std.simd.f32x8.mul(vx, dt_v)), 0.0f32, cols_max)
+        let ny = std.simd.f32x8.clamp(std.simd.f32x8.add(y, std.simd.f32x8.mul(vy, dt_v)), 0.0f32, rows_max)
+
+        std.simd.f32x8.store_slice(nx, mut rw.x, i)
+        std.simd.f32x8.store_slice(ny, mut rw.y, i)
+        std.simd.f32x8.store_slice(vx, mut rw.vx, i)
+        std.simd.f32x8.store_slice(vy, mut rw.vy, i)
+        std.simd.f32x8.store_slice(e_next, mut rw.energy, i)
+
+        i += 8u64
+    }
+
+    // Scalar tail for remaining < 8 organisms
+    while i < n {
+        let vx_s = rw.vx[i] * drag
+        let vy_s = rw.vy[i] * drag
+        let nx_s = (rw.x[i] + (vx_s * dt)).clamp(0.0f32, cols_max)
+        let ny_s = (rw.y[i] + (vy_s * dt)).clamp(0.0f32, rows_max)
+        let e_s = (rw.energy[i] - decay).max(0.0f32)
+
+        rw.x[i] = nx_s
+        rw.y[i] = ny_s
+        rw.vx[i] = vx_s
+        rw.vy[i] = vy_s
+        rw.energy[i] = e_s
+
+        i += 1u64
+    }
+}

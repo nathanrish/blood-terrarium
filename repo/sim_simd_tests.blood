@@ -1,0 +1,93 @@
+namespace terrarium
+
+priv fn step_physics_scalar_ref(mut w: World, dt: f32, drag: f32) {
+    let n = w.organisms.len()
+    let cols_max = w.cols.to_f32()
+    let rows_max = w.rows.to_f32()
+    let decay = METABOLIC_DECAY_RATE * dt
+    let rw = w.organisms.view_of_mut()
+
+    for i in 0u64..n {
+        let vx_s = rw.vx[i] * drag
+        let vy_s = rw.vy[i] * drag
+        rw.x[i] = (rw.x[i] + (vx_s * dt)).clamp(0.0f32, cols_max)
+        rw.y[i] = (rw.y[i] + (vy_s * dt)).clamp(0.0f32, rows_max)
+        rw.vx[i] = vx_s
+        rw.vy[i] = vy_s
+        rw.energy[i] = (rw.energy[i] - decay).max(0.0f32)
+    }
+}
+
+test "simd 8-lane step matches scalar reference bit-for-bit across non-multiple-of-8 counts" (seed: u64, mut t: std.Tape) {
+    let counts = [0u64, 1u64, 7u64, 8u64, 9u64, 15u64, 16u64, 63u64, 64u64, 137u64]
+    let chosen_count = counts[t.pick(counts.len())]
+
+    let rng_simd = std.tape.fresh(seed)
+    let rng_ref = std.tape.fresh(seed)
+
+    let w_simd = init_world(chosen_count, 120u32, 40u32, mut rng_simd)
+    let w_ref = init_world(chosen_count, 120u32, 40u32, mut rng_ref)
+
+    // Inject identical varied velocities across lanes
+    let rw_s = w_simd.organisms.view_of_mut()
+    let rw_r = w_ref.organisms.view_of_mut()
+    for i in 0u64..chosen_count {
+        let vx = t.int_span(-200i64, 200i64).to_f32() * 0.25f32
+        let vy = t.int_span(-200i64, 200i64).to_f32() * 0.25f32
+        rw_s.vx[i] = vx
+        rw_s.vy[i] = vy
+        rw_r.vx[i] = vx
+        rw_r.vy[i] = vy
+    }
+
+    for _ in 0u64..5u64 {
+        step_physics_simd(mut w_simd, FIXED_DT, DEFAULT_DRAG)
+        step_physics_scalar_ref(mut w_ref, FIXED_DT, DEFAULT_DRAG)
+    }
+
+    let ro_s = w_simd.organisms.view_of()
+    let ro_r = w_ref.organisms.view_of()
+    for i in 0u64..chosen_count {
+        assert ro_s.x[i].to_bits() == ro_r.x[i].to_bits()
+        assert ro_s.y[i].to_bits() == ro_r.y[i].to_bits()
+        assert ro_s.vx[i].to_bits() == ro_r.vx[i].to_bits()
+        assert ro_s.vy[i].to_bits() == ro_r.vy[i].to_bits()
+        assert ro_s.energy[i].to_bits() == ro_r.energy[i].to_bits()
+    }
+}
+
+test "physics clamps positions at world borders and floors energy at zero" {
+    let tape = std.tape.fresh(99u64)
+    let w = init_world(0u64, 80u32, 24u32, mut tape)
+
+    // Push 10 boundary-stressing organisms (> 1 SIMD vector + 2 scalar tail lanes)
+    for idx in 0u64..10u64 {
+        let dir = if (idx & 1u64) == 0u64 { -5000.0f32 } else { 5000.0f32 }
+        w.organisms.push(Organism {
+            x: 40.0f32,
+            y: 12.0f32,
+            vx: dir,
+            vy: dir,
+            energy: 0.00001f32,
+            genome_idx: 0u32,
+            pc: 0u8,
+        })
+    }
+
+    step_physics_simd(mut w, FIXED_DT, DEFAULT_DRAG)
+
+    let ro = w.organisms.view_of()
+    for i in 0u64..10u64 {
+        assert !ro.x[i].is_nan() && !ro.y[i].is_nan()
+        assert ro.x[i] >= 0.0f32 && ro.x[i] <= 80.0f32
+        assert ro.y[i] >= 0.0f32 && ro.y[i] <= 24.0f32
+        if (i & 1u64) == 0u64 {
+            assert ro.x[i] == 0.0f32
+            assert ro.y[i] == 0.0f32
+        } else {
+            assert ro.x[i] == 80.0f32
+            assert ro.y[i] == 24.0f32
+        }
+        assert ro.energy[i] == 0.0f32
+    }
+}

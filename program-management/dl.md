@@ -63,7 +63,7 @@ Design and implement the cache-aligned Structure-of-Arrays (`@derive(Copy, std.S
 Implement the 8-wide `std.simd.f32x8` vectorized kinematics, drag, boundary clamping, and metabolic decay loop with an exact scalar tail and zero-allocation hot path.
 
 #### Story `S1.2.1`: 8-Wide `std.simd.f32x8` Kinematics, Drag, Clamping & Scalar Tail
-- **Status:** `[ ] Pending`
+- **Status:** `[x] Done`
 - **Description:** Implement `step_physics_simd(mut w: World, dt: f32, drag: f32)` using `std.simd.f32x8.load_slice` and `store_slice` over `Organism.SoA` mutable column slices (`x`, `y`, `vx`, `vy`, `energy`) in batches of 8 lanes, applying drag (`vx * drag`), Euler integration (`x + vx * dt`, avoiding platform-divergent fused instructions so SIMD and scalar tail stay bit-identical), world-bound clamping (`[0.0, cols]` / `[0.0, rows]`), and non-negative metabolic energy decay, followed by a matching scalar tail for `n % 8` remainder entities.
 - **Target Files:** `repo/sim_simd.blood`, `repo/sim_simd_tests.blood`
 - **Unit Test Specification (`repo/sim_simd_tests.blood`):**
@@ -73,9 +73,9 @@ Implement the 8-wide `std.simd.f32x8` vectorized kinematics, drag, boundary clam
   - Exact `f32` parity between SIMD 8-wide lanes (`0..n - (n % 8)`) and scalar tail (`n % 8`) across all tested entity counts.
   - Zero `NaN`, `Inf`, or out-of-bounds positions across 1,000+ randomized trials.
 - **Acceptance Criteria:**
-  - [ ] Uses `std.simd.f32x8.load_slice` / `store_slice` with zero `std.Unsafe` blocks.
-  - [ ] Handles `n == 0`, `n < 8`, `n % 8 == 0`, and `n % 8 != 0` without bounds traps.
-  - [ ] `blood check`, `blood lint`, and `blood test` pass with exit code `0`.
+  - [x] Uses `std.simd.f32x8.load_slice` / `store_slice` with zero `std.Unsafe` blocks.
+  - [x] Handles `n == 0`, `n < 8`, `n % 8 == 0`, and `n % 8 != 0` without bounds traps.
+  - [x] `blood check`, `blood lint`, and `blood test` pass with exit code `0`.
 
 #### Story `S1.2.2`: Zero-Allocation Budget Gate & 100k-Organism Throughput Benchmark
 - **Status:** `[ ] Pending`
