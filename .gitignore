@@ -1,0 +1,27 @@
+# Blood build artifacts & local stores
+/target/
+/dist/
+/.blood/
+*.exe
+*.dll
+*.pdb
+*.obj
+*.o
+*.wasm
+
+# SQLite / bsqlite local session databases
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+# Large local reference PDFs (optional; keep out of binary bloat unless tracked)
+blood.pdf
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
