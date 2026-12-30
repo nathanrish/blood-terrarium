@@ -98,7 +98,7 @@ Implement the 8-wide `std.simd.f32x8` vectorized kinematics, drag, boundary clam
 Implement the bounded 1 instruction/tick organism VM, canonical 32-byte `std.hash.Blake3` world state hashing, and 10,000-tick `std.Tape` determinism & shrinking verification suite.
 
 #### Story `S1.3.1`: Bounded 16-Instruction Bytecode VM & `std.Tape`-Driven Mutation
-- **Status:** `[ ] Pending`
+- **Status:** `[x] Done`
 - **Description:** Implement `step_vm(mut w: World, mut rng: std.Tape)` executing exactly 1 opcode per living organism (`energy > 0.0`) per tick with `pc = (pc + 1u8) & 15u8`: `Nop`, `SenseHeat`, `ThrustX(i8)`, `ThrustY(i8)`, `Feed`, `JmpIfLow(u8)`, and `Mutate` (cloning-on-write or mutating an unshared/newly spawned genome slot deterministically via `std.Tape`). Dead organisms (`energy <= 0.0`) skip execution in `O(1)`.
 - **Target Files:** `repo/sim_vm.blood`, `repo/sim_vm_tests.blood`
 - **Unit Test Specification (`repo/sim_vm_tests.blood`):**
@@ -108,9 +108,9 @@ Implement the bounded 1 instruction/tick organism VM, canonical 32-byte `std.has
   - 100% branch coverage across all 7 `Op` variants + dead-organism guard.
   - Guaranteed single-instruction bounded execution per organism per tick (zero possibility of intra-tick infinite loops).
 - **Acceptance Criteria:**
-  - [ ] All stochastic choices inside `.Mutate` draw strictly from `mut rng: std.Tape`.
-  - [ ] `.Feed` conserves energy between `heat_grid[cell]` and `organism.energy` (cell heat reduced by exact bite added to organism).
-  - [ ] `blood check`, `blood lint`, and `blood test` pass with exit code `0`.
+  - [x] All stochastic choices inside `.Mutate` draw strictly from `mut rng: std.Tape`.
+  - [x] `.Feed` conserves energy between `heat_grid[cell]` and `organism.energy` (cell heat reduced by exact bite added to organism).
+  - [x] `blood check`, `blood lint`, and `blood test` pass with exit code `0`.
 
 #### Story `S1.3.2`: Canonical 32-Byte Blake3 State Hash & Multi-Tick Determinism Property Suite
 - **Status:** `[ ] Pending`

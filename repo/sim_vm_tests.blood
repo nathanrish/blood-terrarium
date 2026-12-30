@@ -1,0 +1,103 @@
+namespace terrarium
+
+priv fn single_op_world(op: Op, start_energy: f32, cell_heat: f32) -> World {
+    let g = nop_genome()
+    g.code[0u64] = op
+
+    let genomes: Vec<Genome> = []
+    genomes.push(g)
+
+    let organisms = Organism.SoA.with_capacity(1u64)
+    organisms.push(Organism {
+        x: 2.5f32,
+        y: 1.5f32,
+        vx: 0.0f32,
+        vy: 0.0f32,
+        energy: start_energy,
+        genome_idx: 0u32,
+        pc: 0u8,
+    })
+
+    let heat_grid = Vec.filled<f32>(16u64, 0.25f32)
+    let target_cell = cell_index(4u32, 4u32, 2.5f32, 1.5f32)
+    heat_grid[target_cell] = cell_heat
+
+    World {
+        organisms,
+        genomes,
+        cols: 4u32,
+        rows: 4u32,
+        heat_grid,
+        tick: 0u64,
+    }
+}
+
+test "each VM opcode transitions organism and heat_grid state per spec" {
+    let rng = std.tape.fresh(101u64)
+
+    // 1. Nop advances PC and tick without altering energy or velocity
+    let w_nop = single_op_world(.Nop, 1.0f32, 0.8f32)
+    step_vm(mut w_nop, mut rng)
+    assert w_nop.tick == 1u64
+    assert w_nop.organisms.view_of().pc[0u64] == 1u8
+    assert w_nop.organisms.view_of().energy[0u64] == 1.0f32
+
+    // 2. SenseHeat grants bonus only when local cell heat > threshold (0.5)
+    let w_hot = single_op_world(.SenseHeat, 1.0f32, 0.9f32)
+    step_vm(mut w_hot, mut rng)
+    assert w_hot.organisms.view_of().energy[0u64] == (1.0f32 + SENSE_HEAT_BONUS)
+
+    let w_cold = single_op_world(.SenseHeat, 1.0f32, 0.4f32)
+    step_vm(mut w_cold, mut rng)
+    assert w_cold.organisms.view_of().energy[0u64] == 1.0f32
+
+    // 3. ThrustX & ThrustY adjust velocity vectors accurately
+    let w_tx = single_op_world(.ThrustX(3i8), 1.0f32, 0.5f32)
+    step_vm(mut w_tx, mut rng)
+    assert w_tx.organisms.view_of().vx[0u64] == (3.0f32 * THRUST_SCALE)
+
+    let w_ty = single_op_world(.ThrustY(-2i8), 1.0f32, 0.5f32)
+    step_vm(mut w_ty, mut rng)
+    assert w_ty.organisms.view_of().vy[0u64] == (-2.0f32 * THRUST_SCALE)
+
+    // 4. Feed conserves energy between heat_grid cell and organism
+    let w_feed = single_op_world(.Feed, 1.0f32, 0.6f32)
+    step_vm(mut w_feed, mut rng)
+    let fed_cell = cell_index(4u32, 4u32, 2.5f32, 1.5f32)
+    assert w_feed.heat_grid[fed_cell] == (0.6f32 - FEED_MAX_BITE)
+    assert w_feed.organisms.view_of().energy[0u64] == (1.0f32 + FEED_MAX_BITE)
+
+    // 5. JmpIfLow branches when energy < 0.2, falls through when >= 0.2
+    let w_jmp_low = single_op_world(.JmpIfLow(11u8), 0.1f32, 0.5f32)
+    step_vm(mut w_jmp_low, mut rng)
+    assert w_jmp_low.organisms.view_of().pc[0u64] == 11u8
+
+    let w_jmp_hi = single_op_world(.JmpIfLow(11u8), 0.9f32, 0.5f32)
+    step_vm(mut w_jmp_hi, mut rng)
+    assert w_jmp_hi.organisms.view_of().pc[0u64] == 1u8
+
+    // 6. Mutate forks a child genome lineage deterministically via std.Tape
+    let w_mut = single_op_world(.Mutate, 1.0f32, 0.5f32)
+    step_vm(mut w_mut, mut rng)
+    assert w_mut.genomes.len() == 2u64
+    assert w_mut.organisms.view_of().genome_idx[0u64] == 1u32
+
+    // 7. Dead organism (energy <= 0.0) skips execution completely
+    let w_dead = single_op_world(.Feed, 0.0f32, 0.8f32)
+    step_vm(mut w_dead, mut rng)
+    assert w_dead.organisms.view_of().pc[0u64] == 0u8
+    assert w_dead.heat_grid[fed_cell] == 0.8f32
+}
+
+test "VM execution stays bounded to O(N) with 1 instruction per tick even on self-jumps" {
+    let rng = std.tape.fresh(55u64)
+    // Self-jump at PC 0 (`JmpIfLow(0)`) with low energy (`0.05`) must execute once and yield
+    let w = single_op_world(.JmpIfLow(0u8), 0.05f32, 0.5f32)
+    step_vm(mut w, mut rng)
+    assert w.tick == 1u64
+    assert w.organisms.view_of().pc[0u64] == 0u8
+
+    step_vm(mut w, mut rng)
+    assert w.tick == 2u64
+    assert w.organisms.view_of().pc[0u64] == 0u8
+}

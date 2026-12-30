@@ -1,0 +1,88 @@
+namespace terrarium
+
+pub const SENSE_HEAT_THRESHOLD: f32 = 0.5f32
+pub const SENSE_HEAT_BONUS: f32 = 0.05f32
+pub const THRUST_SCALE: f32 = 0.05f32
+pub const FEED_MAX_BITE: f32 = 0.25f32
+pub const LOW_ENERGY_THRESHOLD: f32 = 0.2f32
+pub const MAX_GENOMES: u64 = 4_096u64
+
+/// Draws one deterministic bytecode instruction strictly from `std.Tape`.
+pub fn draw_random_op(mut rng: std.Tape) -> Op {
+    let kind = rng.pick(7u64)
+    match kind {
+        0u64 => .Nop
+        1u64 => .SenseHeat
+        2u64 => .ThrustX(rng.int_span(-4i64, 4i64).to_i8())
+        3u64 => .ThrustY(rng.int_span(-4i64, 4i64).to_i8())
+        4u64 => .Feed
+        5u64 => .JmpIfLow(mask_pc(rng.pick(GENOME_LEN).to_u8()))
+        _ => .Mutate
+    }
+}
+
+/// Bounded O(N) bytecode VM step: executes strictly 1 instruction per living organism per tick.
+pub fn step_vm(mut w: World, mut rng: std.Tape) {
+    let n = w.organisms.len()
+    let cols = w.cols
+    let rows = w.rows
+
+    if n > 0u64 && !w.genomes.is_empty() && !w.heat_grid.is_empty() {
+        let rw = w.organisms.view_of_mut()
+        for i in 0u64..n {
+            if rw.energy[i] <= 0.0f32 {
+                continue
+            }
+
+            let g_count = w.genomes.len()
+            let g_raw = rw.genome_idx[i].to_u64()
+            let g_idx = if g_raw < g_count { g_raw } else { 0u64 }
+            let pc = mask_pc(rw.pc[i])
+            let op = w.genomes[g_idx].code[pc.to_u64()]
+            rw.pc[i] = mask_pc(pc + 1u8)
+
+            match op {
+                .Nop => {}
+                .SenseHeat => {
+                    let cell = cell_index(cols, rows, rw.x[i], rw.y[i])
+                    if w.heat_grid[cell] > SENSE_HEAT_THRESHOLD {
+                        rw.energy[i] += SENSE_HEAT_BONUS
+                    }
+                }
+                .ThrustX(dx) => {
+                    rw.vx[i] += dx.to_f32() * THRUST_SCALE
+                }
+                .ThrustY(dy) => {
+                    rw.vy[i] += dy.to_f32() * THRUST_SCALE
+                }
+                .Feed => {
+                    let cell = cell_index(cols, rows, rw.x[i], rw.y[i])
+                    let avail = w.heat_grid[cell].max(0.0f32)
+                    let bite = avail.min(FEED_MAX_BITE)
+                    w.heat_grid[cell] = (avail - bite).max(0.0f32)
+                    rw.energy[i] += bite
+                }
+                .JmpIfLow(target) => {
+                    if rw.energy[i] < LOW_ENERGY_THRESHOLD {
+                        rw.pc[i] = mask_pc(target)
+                    }
+                }
+                .Mutate => {
+                    let slot = rng.pick(GENOME_LEN)
+                    let replacement = draw_random_op(mut rng)
+                    if w.genomes.len() < MAX_GENOMES {
+                        let child = w.genomes[g_idx]
+                        child.code[slot] = replacement
+                        let child_idx = w.genomes.len().to_u32()
+                        w.genomes.push(child)
+                        rw.genome_idx[i] = child_idx
+                    } else {
+                        w.genomes[g_idx].code[slot] = replacement
+                    }
+                }
+            }
+        }
+    }
+
+    w.tick += 1u64
+}

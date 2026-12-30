@@ -4,6 +4,7 @@ pub fn banner() -> str {
     let tape = std.tape.fresh(42u64)
     let w = init_world(16u64, 80u32, 24u32, mut tape)
     inject_heat_cell(mut w, 0u32, 0u32, 0.25f32)
+    step_vm(mut w, mut tape)
     step_physics_simd(mut w, FIXED_DT, DEFAULT_DRAG)
     step_heat_grid(mut w, HEAT_COOL_FACTOR)
     let h = read_heat_at(w, 0.0f32, 0.0f32)
