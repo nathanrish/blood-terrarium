@@ -139,8 +139,8 @@ Implement the bounded 1 instruction/tick organism VM, canonical 32-byte `std.has
 Serialize and deserialize `World` (`Organism.SoA`, `genomes`, `heat_grid`), terminal grid snapshots, and `std.Tape` PRNG state into compact, versioned binary frames compressed with `std.compress.zstd`.
 
 #### Story `S2.1.1`: Deterministic Little-Endian Binary Codec for `World` & `std.Tape` State
-- **Status:** `[ ] Pending`
-- **Description:** Implement versioned binary serialization (`encode_world_snapshot`, `decode_world_snapshot`, `encode_tape_state`, `decode_tape_state`) using `std.bytes.Bytes` (`push_u32_le`, `push_u64_le`, `f32` bit patterns) with magic header `TRSN` (`Terrarium Snapshot v1`), strict bounds/length validation, and `Malformed` error reporting on truncated or corrupt payloads.
+- **Status:** `[x] Done`
+- **Description:** Implement versioned binary serialization (`encode_world_snapshot`, `decode_world_snapshot`, `encode_tape_state`, `decode_tape_state`) using `std.bytes.Bytes` (`push_u32_le`, `push_u64_le`, `f32` bit patterns) with magic header `TRSN` (`Terrarium Snapshot v1`), strict bounds/length validation, and `SnapshotError` reporting on truncated or corrupt payloads.
 - **Target Files:** `repo/store_snapshot.blood`, `repo/store_snapshot_tests.blood`
 - **Unit Test Specification (`repo/store_snapshot_tests.blood`):**
   - `test "world and tape binary round-trip preserves exact state_hash and future trajectory" (seed: u64, mut t: std.Tape)`: Advances a world `K` ticks, encodes `World` + `Tape` state to bytes, decodes into a fresh `World` + `Tape`, asserts `world_state_hash` equality immediately AND after stepping both original and restored worlds another `50` ticks.
@@ -149,9 +149,9 @@ Serialize and deserialize `World` (`Organism.SoA`, `genomes`, `heat_grid`), term
   - Restored `World` + `Tape` produces 100% identical `world_state_hash` both at snapshot tick `K` and at tick `K + 50`.
   - Corrupt or truncated byte slices fail closed via typed `SnapshotError` (`BadMagic`, `UnsupportedVersion`, `Truncated`, `InvalidOpcode`).
 - **Acceptance Criteria:**
-  - [ ] Binary format is strictly little-endian and platform-width invariant.
-  - [ ] Zero `std.Unsafe` used in encoder or decoder.
-  - [ ] `blood check`, `blood lint`, and `blood test` pass with exit code `0`.
+  - [x] Binary format is strictly little-endian and platform-width invariant.
+  - [x] Zero `std.Unsafe` used in encoder or decoder.
+  - [x] `blood check`, `blood lint`, and `blood test` pass with exit code `0`.
 
 #### Story `S2.1.2`: `std.compress.zstd` Keyframe Compression & Integrity Envelope
 - **Status:** `[ ] Pending`

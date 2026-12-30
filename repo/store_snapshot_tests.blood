@@ -1,0 +1,69 @@
+namespace terrarium
+
+test "world and tape binary round-trip preserves exact state_hash and future trajectory" (seed: u64, mut t: std.Tape) {
+    let count = 5u64 + t.pick(24u64)
+    let warmup_ticks = 5u64 + t.pick(25u64)
+
+    let live_rng = std.tape.fresh(seed)
+    let live_w = init_world(count, 32u32, 16u32, mut live_rng)
+
+    for _ in 0u64..warmup_ticks {
+        step_world_tick(mut live_w, mut live_rng)
+    }
+
+    let snap_hash = world_state_hash(live_w)
+    let world_bytes = encode_world_snapshot(live_w)
+    let tape_bytes = encode_tape_state(live_rng)
+
+    let restored_w = decode_world_snapshot(world_bytes)?
+    let restored_rng = decode_tape_state(tape_bytes)?
+
+    // Immediate parity at snapshot tick K
+    assert world_state_hash(restored_w) == snap_hash
+
+    // Future trajectory parity across another 50 ticks (including .Mutate draws from restored Tape!)
+    for step in 0u64..50u64 {
+        if (step & 3u64) == 0u64 {
+            inject_heat_cell(mut live_w, 4u32, 4u32, 0.9f32)
+            inject_heat_cell(mut restored_w, 4u32, 4u32, 0.9f32)
+        }
+        step_world_tick(mut live_w, mut live_rng)
+        step_world_tick(mut restored_w, mut restored_rng)
+    }
+
+    assert world_state_hash(restored_w) == world_state_hash(live_w)
+}
+
+test "decode_world_snapshot rejects bad magic, version mismatch, and truncated buffers" {
+    let rng = std.tape.fresh(88u64)
+    let w = init_world(4u64, 8u32, 4u32, mut rng)
+    let valid = encode_world_snapshot(w)
+
+    // 1. Bad magic
+    let bad_magic = valid.clone()
+    bad_magic[0u64] = 'X'
+    let r_magic = try decode_world_snapshot(bad_magic)
+    assert (move r_magic).err() == .Some(.BadMagic)
+
+    // 2. Version mismatch
+    let bad_ver = valid.clone()
+    bad_ver[4u64] = 99u8
+    let r_ver = try decode_world_snapshot(bad_ver)
+    assert (move r_ver).err() == .Some(.UnsupportedVersion)
+
+    // 3. Truncated prefixes
+    let trunc_hdr = valid[0u64..12u64]
+    let r_trunc1 = try decode_world_snapshot(trunc_hdr)
+    assert (move r_trunc1).err() == .Some(.Truncated)
+
+    let trunc_tail = valid[0u64..(valid.len() - 1u64)]
+    let r_trunc2 = try decode_world_snapshot(trunc_tail)
+    assert (move r_trunc2).err() == .Some(.Truncated)
+
+    // 4. Tape bad magic & truncation
+    let t_valid = encode_tape_state(rng)
+    let t_bad = t_valid.clone()
+    t_bad[3u64] = 'Z'
+    assert (try decode_tape_state(t_bad)).err() == .Some(.BadMagic)
+    assert (try decode_tape_state(t_valid[0u64..6u64])).err() == .Some(.Truncated)
+}

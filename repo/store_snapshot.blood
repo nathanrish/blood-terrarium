@@ -1,0 +1,263 @@
+namespace terrarium
+
+pub const SNAPSHOT_VERSION: u32 = 1u32
+
+@derive(Copy, Eq, Show)
+pub enum SnapshotError {
+    BadMagic
+    UnsupportedVersion
+    Truncated
+    InvalidOpcode
+    InvalidDimensions
+    DecompressFailed
+    HashMismatch
+}
+
+priv fn read_u8_at(data: [u8], mut pos: u64) -> u8 fails { SnapshotError } {
+    if pos >= data.len {
+        fail .Truncated
+    }
+    let b = data[pos]
+    pos += 1u64
+    b
+}
+
+priv fn read_u32_le_at(data: [u8], mut pos: u64) -> u32 fails { SnapshotError } {
+    if pos + 4u64 > data.len {
+        fail .Truncated
+    }
+    let b0 = data[pos].to_u32()
+    let b1 = data[pos + 1u64].to_u32() << 8u32
+    let b2 = data[pos + 2u64].to_u32() << 16u32
+    let b3 = data[pos + 3u64].to_u32() << 24u32
+    pos += 4u64
+    b0 | b1 | b2 | b3
+}
+
+priv fn read_u64_le_at(data: [u8], mut pos: u64) -> u64 fails { SnapshotError } {
+    if pos + 8u64 > data.len {
+        fail .Truncated
+    }
+    let lo = read_u32_le_at(data, mut pos)?.to_u64()
+    let hi = read_u32_le_at(data, mut pos)?.to_u64()
+    lo | (hi << 32u64)
+}
+
+pub fn decode_op_pair(tag: u8, arg: u8) -> Op fails { SnapshotError } {
+    match tag {
+        0u8 => .Nop
+        1u8 => .SenseHeat
+        2u8 => .ThrustX(arg.to_i8())
+        3u8 => .ThrustY(arg.to_i8())
+        4u8 => .Feed
+        5u8 => .JmpIfLow(mask_pc(arg))
+        6u8 => .Mutate
+        _ => fail .InvalidOpcode
+    }
+}
+
+/// Encodes `World` into a deterministic little-endian binary snapshot (`TRSN` v1).
+pub fn encode_world_snapshot(w: World) -> Vec<u8> {
+    let estimated = 40u64 + (w.heat_grid.len() * 4u64) + (w.genomes.len() * 32u64) + (w.organisms.len() * 25u64)
+    let out = std.bytes.Bytes.with_capacity(estimated)
+
+    out.push_byte('T')
+    out.push_byte('R')
+    out.push_byte('S')
+    out.push_byte('N')
+    out.push_u32_le(SNAPSHOT_VERSION)
+    out.push_u64_le(w.tick)
+    out.push_u32_le(w.cols)
+    out.push_u32_le(w.rows)
+    out.push_u64_le(w.heat_grid.len())
+    out.push_u64_le(w.genomes.len())
+    out.push_u64_le(w.organisms.len())
+
+    for idx in 0u64..w.heat_grid.len() {
+        out.push_u32_le(canonical_f32_bits(w.heat_grid[idx]))
+    }
+
+    for g_idx in 0u64..w.genomes.len() {
+        let g = w.genomes[g_idx]
+        for slot in 0u64..GENOME_LEN {
+            let (tag, arg) = encode_op_pair(g.code[slot])
+            out.push_byte(tag)
+            out.push_byte(arg)
+        }
+    }
+
+    let ro = w.organisms.view_of()
+    for i in 0u64..w.organisms.len() {
+        out.push_u32_le(canonical_f32_bits(ro.x[i]))
+        out.push_u32_le(canonical_f32_bits(ro.y[i]))
+        out.push_u32_le(canonical_f32_bits(ro.vx[i]))
+        out.push_u32_le(canonical_f32_bits(ro.vy[i]))
+        out.push_u32_le(canonical_f32_bits(ro.energy[i]))
+        out.push_u32_le(ro.genome_idx[i])
+        out.push_byte(ro.pc[i])
+    }
+
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Decodes a `TRSN` v1 little-endian binary snapshot back into a `World`.
+pub fn decode_world_snapshot(data: [u8]) -> World fails { SnapshotError } {
+    if data.len < 4u64 {
+        fail .Truncated
+    }
+    if data[0u64] != 'T' || data[1u64] != 'R' || data[2u64] != 'S' || data[3u64] != 'N' {
+        fail .BadMagic
+    }
+
+    let pos: u64 = 4u64
+    let ver = read_u32_le_at(data, mut pos)?
+    if ver != SNAPSHOT_VERSION {
+        fail .UnsupportedVersion
+    }
+
+    let tick = read_u64_le_at(data, mut pos)?
+    let cols = read_u32_le_at(data, mut pos)?
+    let rows = read_u32_le_at(data, mut pos)?
+    if cols == 0u32 || rows == 0u32 {
+        fail .InvalidDimensions
+    }
+
+    let heat_len = read_u64_le_at(data, mut pos)?
+    let genome_len = read_u64_le_at(data, mut pos)?
+    let org_len = read_u64_le_at(data, mut pos)?
+
+    if heat_len != (cols.to_u64() * rows.to_u64()) {
+        fail .InvalidDimensions
+    }
+
+    // Validate exact remaining byte count BEFORE allocating output buffers
+    let heat_bytes = heat_len * 4u64
+    let genome_bytes = genome_len * 32u64
+    let org_bytes = org_len * 25u64
+    let expected_total = pos + heat_bytes + genome_bytes + org_bytes
+    if data.len != expected_total {
+        fail .Truncated
+    }
+
+    let heat_grid = Vec.with_capacity<f32>(heat_len)
+    for _ in 0u64..heat_len {
+        let bits = read_u32_le_at(data, mut pos)?
+        heat_grid.push(std.f32.from_bits(bits))
+    }
+
+    let genomes = Vec.with_capacity<Genome>(genome_len)
+    for _ in 0u64..genome_len {
+        let g = nop_genome()
+        for slot in 0u64..GENOME_LEN {
+            let tag = read_u8_at(data, mut pos)?
+            let arg = read_u8_at(data, mut pos)?
+            g.code[slot] = decode_op_pair(tag, arg)?
+        }
+        genomes.push(g)
+    }
+
+    let organisms = Organism.SoA.with_capacity(org_len)
+    for _ in 0u64..org_len {
+        let x = std.f32.from_bits(read_u32_le_at(data, mut pos)?)
+        let y = std.f32.from_bits(read_u32_le_at(data, mut pos)?)
+        let vx = std.f32.from_bits(read_u32_le_at(data, mut pos)?)
+        let vy = std.f32.from_bits(read_u32_le_at(data, mut pos)?)
+        let energy = std.f32.from_bits(read_u32_le_at(data, mut pos)?)
+        let genome_idx = read_u32_le_at(data, mut pos)?
+        let pc = mask_pc(read_u8_at(data, mut pos)?)
+        organisms.push(Organism {
+            x,
+            y,
+            vx,
+            vy,
+            energy,
+            genome_idx,
+            pc,
+        })
+    }
+
+    World {
+        organisms,
+        genomes,
+        cols,
+        rows,
+        heat_grid,
+        tick,
+    }
+}
+
+/// Serializes `std.Tape` deterministic PRNG state (`TRTP` v1) so restored keyframes continue identically.
+pub fn encode_tape_state(t: std.Tape) -> Vec<u8> {
+    let mode_tag: u8 = match t.mode {
+        .Explore => 0u8
+        .ShrinkCandidate => 1u8
+        .StrictReplay => 2u8
+    }
+    let rem_draws: u64 = if mode_tag == 0u8 || t.at >= t.draws.len() {
+        0u64
+    } else {
+        t.draws.len() - t.at
+    }
+
+    let out = std.bytes.Bytes.with_capacity(26u64 + (rem_draws * 8u64))
+    out.push_byte('T')
+    out.push_byte('R')
+    out.push_byte('T')
+    out.push_byte('P')
+    out.push_u32_le(SNAPSHOT_VERSION)
+    out.push_u64_le(t.rng.state)
+    out.push_byte(mode_tag)
+    let flags: u8 = (if t.zeros_only { 1u8 } else { 0u8 }) | (if t.bias_edges { 2u8 } else { 0u8 })
+    out.push_byte(flags)
+    out.push_u64_le(rem_draws)
+
+    if rem_draws > 0u64 {
+        for idx in t.at..t.draws.len() {
+            out.push_u64_le(t.draws[idx])
+        }
+    }
+
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Restores `std.Tape` deterministic PRNG state from a `TRTP` v1 payload.
+pub fn decode_tape_state(data: [u8]) -> std.Tape fails { SnapshotError } {
+    if data.len < 4u64 {
+        fail .Truncated
+    }
+    if data[0u64] != 'T' || data[1u64] != 'R' || data[2u64] != 'T' || data[3u64] != 'P' {
+        fail .BadMagic
+    }
+
+    let pos: u64 = 4u64
+    let ver = read_u32_le_at(data, mut pos)?
+    if ver != SNAPSHOT_VERSION {
+        fail .UnsupportedVersion
+    }
+
+    let rng_state = read_u64_le_at(data, mut pos)?
+    let mode_tag = read_u8_at(data, mut pos)?
+    let flags = read_u8_at(data, mut pos)?
+    let rem_draws = read_u64_le_at(data, mut pos)?
+
+    if data.len != (pos + (rem_draws * 8u64)) {
+        fail .Truncated
+    }
+
+    let draws = Vec.with_capacity<u64>(rem_draws)
+    for _ in 0u64..rem_draws {
+        draws.push(read_u64_le_at(data, mut pos)?)
+    }
+
+    let tape = match mode_tag {
+        0u8 => std.tape.fresh(0u64)
+        1u8 => std.Tape.replaying(draws)
+        2u8 => std.Tape.replaying_strict(draws)
+        _ => fail .UnsupportedVersion
+    }
+
+    tape.rng.state = rng_state
+    tape.zeros_only = (flags & 1u8) != 0u8
+    tape.bias_edges = (flags & 2u8) != 0u8
+    tape
+}

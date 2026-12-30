@@ -5,12 +5,15 @@ pub fn banner() -> str {
     let w = init_world(16u64, 80u32, 24u32, mut tape)
     inject_heat_cell(mut w, 0u32, 0u32, 0.25f32)
     step_world_tick(mut w, mut tape)
+    let raw_snap = encode_world_snapshot(w)
+    let raw_tape = encode_tape_state(tape)
+    let restored_ok = (try decode_world_snapshot(raw_snap)).is_ok() && (try decode_tape_state(raw_tape)).is_ok()
     let digest = world_state_hash(w)
     let d0 = digest[0u64]
     let h = read_heat_at(w, 0.0f32, 0.0f32)
     let bite = consume_heat_at(mut w, 0.0f32, 0.0f32, 0.1f32)
     let count = w.organisms.len()
-    "Project Terrarium v0.1.0 (Blood 0.0.27, organisms=$count, heat=$h, bite=$bite, h0=$d0)\n"
+    "Project Terrarium v0.1.0 (Blood 0.0.27, organisms=$count, heat=$h, bite=$bite, h0=$d0, snap=$restored_ok)\n"
 }
 
 pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
