@@ -1,0 +1,48 @@
+namespace terrarium
+
+test "TermPane parses ANSI escape sequences, cursor moves, and UTF-8 glyphs deterministically" {
+    let pane = new_term_pane(80u32, 24u32)
+    assert pane.cols == 80u32 && pane.rows == 24u32
+
+    // Feed ANSI red ERROR on row 0, newline, and CUP jump to row 3 col 5
+    feed_term_bytes(mut pane, std.bytes.of_str("\x1b[31mERROR\x1b[0m: failed\r\n\x1b[4;6HOK"))
+
+    assert term_row_text(pane, 0u32).starts_with("ERROR: failed")
+    assert term_cell_codepoint(pane, 0u32, 0u32) == 69u32 // 'E'
+    assert term_cell_codepoint(pane, 1u32, 0u32) == 82u32 // 'R'
+
+    // Indexed ANSI color 1 (red) on 'E', default color on ':'
+    assert term_cell_fg(pane, 0u32, 0u32) == .Indexed(1u8)
+    assert term_cell_fg(pane, 5u32, 0u32) == .Default
+
+    // CUP \x1b[4;6H is 0-indexed (col=5, row=3); writing "OK" advances cursor to (7, 3)
+    assert term_cell_codepoint(pane, 5u32, 3u32) == 79u32 // 'O'
+    assert term_cell_codepoint(pane, 6u32, 3u32) == 75u32 // 'K'
+    let (cx, cy) = term_cursor_pos(pane)
+    assert cx == 7u32 && cy == 3u32
+}
+
+test "TermPane zstd snapshot round-trip restores exact terminal screen and cursor state" {
+    let orig = new_term_pane(40u32, 12u32)
+    feed_term_bytes(mut orig, std.bytes.of_str("$ blood test\r\n\x1b[32mok: 14 passed\x1b[0m\r\n$ "))
+
+    let snap_zstd = encode_term_pane_zstd(orig)
+    let restored = decode_term_pane_zstd(snap_zstd)?
+
+    assert restored.cols == 40u32 && restored.rows == 12u32
+    assert term_cursor_pos(restored) == term_cursor_pos(orig)
+
+    for r in 0u32..12u32 {
+        assert term_row_text(restored, r) == term_row_text(orig, r)
+    }
+    assert term_cell_fg(restored, 0u32, 1u32) == .Indexed(2u8) // green
+
+    // Feed additional command to both and verify identical continuation
+    feed_term_bytes(mut orig, std.bytes.of_str("ls -la\r\n"))
+    feed_term_bytes(mut restored, std.bytes.of_str("ls -la\r\n"))
+
+    for r in 0u32..12u32 {
+        assert term_row_text(restored, r) == term_row_text(orig, r)
+    }
+    assert term_cursor_pos(restored) == term_cursor_pos(orig)
+}

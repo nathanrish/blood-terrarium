@@ -253,7 +253,7 @@ Combine `KEYFRAME_INTERVAL = 120` snapshotting and delta replay to jump to any t
 Wrap Blood's `[pure]` `vt` package so raw ANSI/UTF-8 shell bytes update a virtual screen AND deterministically convert character writes, ANSI color intensities, and error output into `World.heat_grid` energy spikes.
 
 #### Story `S3.1.1`: Pure `vt` Screen Wrapper, ANSI Stream Ingestion & Snapshot Serialization
-- **Status:** `[ ] Pending`
+- **Status:** `[x] Done`
 - **Description:** Add `vt` (`[pure]`) to `repo/package.blood`, implement `TermPane` wrapping `vt` screen state (`cols`, `rows`, cursor, cell glyph/color attributes), `feed_pty_bytes(mut pane, bytes: [u8])`, and deterministic `vt_blob_zstd` snapshot encode/decode so terminal text rewinds alongside organisms during time-scrubbing.
 - **Target Files:** `repo/package.blood`, `repo/term_vt_bridge.blood`, `repo/term_vt_bridge_tests.blood`
 - **Unit Test Specification (`repo/term_vt_bridge_tests.blood`):**
@@ -263,9 +263,9 @@ Wrap Blood's `[pure]` `vt` package so raw ANSI/UTF-8 shell bytes update a virtua
   - `TermPane` remains 100% pure (`needs {}`, zero `ffi`), compiling identically for Native and `wasm32`.
   - Restoring a keyframe restores the exact terminal character grid, ANSI attributes, and cursor state.
 - **Acceptance Criteria:**
-  - [ ] Uses Blood's official `vt` package (`source: .Blood`).
-  - [ ] `vt_blob_zstd` integrates into Phase 2's `Keyframe` record seamlessly.
-  - [ ] `blood check`, `blood lint`, and `blood test` pass with exit code `0`.
+  - [x] Uses Blood's official `vt` package (`source: .Blood`).
+  - [x] `vt_blob_zstd` integrates into Phase 2's `Keyframe` record seamlessly.
+  - [x] `blood check`, `blood lint`, and `blood test` pass with exit code `0`.
 
 #### Story `S3.1.2`: Terminal Activity-to-`HeatGrid` Energy Coupling & Resize Resampling
 - **Status:** `[ ] Pending`

@@ -22,13 +22,21 @@ pub fn store_self_check() -> bool {
     }
 }
 
+pub fn term_self_check() -> bool {
+    let pane = new_term_pane(80u32, 24u32)
+    feed_term_bytes(mut pane, std.bytes.of_str("boot\r\n"))
+    let blob = encode_term_pane_zstd(pane)
+    let ok = (try decode_term_pane_zstd(blob)).is_ok()
+    ok && term_cell_codepoint(pane, 0u32, 0u32) == 98u32 && term_cell_fg(pane, 0u32, 0u32) == .Default && term_row_text(pane, 0u32).starts_with("boot")
+}
+
 pub fn banner() -> str {
     let tape = std.tape.fresh(42u64)
     let w = init_world(16u64, 80u32, 24u32, mut tape)
     inject_heat_cell(mut w, 0u32, 0u32, 0.25f32)
     step_world_tick(mut w, mut tape)
     let kf = pack_world_keyframe_zstd(w, tape, [])
-    let restored_ok = (try unpack_world_keyframe_zstd(kf.state_hash, kf.tape_state, kf.world_blob_zstd, MAX_SNAPSHOT_UNCOMPRESSED_BYTES)).is_ok() && (try decompress_blob_zstd(kf.vt_blob_zstd, 64u64)).is_ok() && store_self_check()
+    let restored_ok = (try unpack_world_keyframe_zstd(kf.state_hash, kf.tape_state, kf.world_blob_zstd, MAX_SNAPSHOT_UNCOMPRESSED_BYTES)).is_ok() && (try decompress_blob_zstd(kf.vt_blob_zstd, 64u64)).is_ok() && store_self_check() && term_self_check()
     let digest = world_state_hash(w)
     let d0 = digest[0u64]
     let h = read_heat_at(w, 0.0f32, 0.0f32)

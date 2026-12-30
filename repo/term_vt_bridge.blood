@@ -1,0 +1,140 @@
+namespace terrarium
+
+/// Pure headless virtual terminal wrapper around Blood's `vt.Terminal` (zero FFI, Native + wasm32).
+pub struct TermPane {
+    pub cols: u32
+    pub rows: u32
+    pub term: vt.Terminal
+}
+
+pub fn new_term_pane(cols: u32, rows: u32) -> TermPane {
+    let safe_cols = if cols == 0u32 { 1u32 } else { cols }
+    let safe_rows = if rows == 0u32 { 1u32 } else { rows }
+    let term = vt.Terminal.new(safe_rows.to_u64(), safe_cols.to_u64())
+    term.clear_dirty()
+    TermPane {
+        cols: safe_cols,
+        rows: safe_rows,
+        term,
+    }
+}
+
+pub fn feed_term_bytes(mut pane: TermPane, data: [u8]) {
+    if data.is_empty() {
+        return
+    }
+    pane.term.feed(data)
+}
+
+pub fn term_cursor_pos(pane: TermPane) -> (u32, u32) {
+    let cur = pane.term.cursor()
+    (cur.col.to_u32(), cur.row.to_u32())
+}
+
+pub fn term_cell_codepoint(pane: TermPane, col: u32, row: u32) -> u32 {
+    if col >= pane.cols || row >= pane.rows {
+        return 0u32
+    }
+    let c = pane.term.cell(row.to_u64(), col.to_u64())
+    if c.is_empty() {
+        32u32
+    } else {
+        c.codepoint()
+    }
+}
+
+pub fn term_cell_fg(pane: TermPane, col: u32, row: u32) -> vt.Color {
+    if col >= pane.cols || row >= pane.rows {
+        return .Default
+    }
+    pane.term.style_at(row.to_u64(), col.to_u64()).fg()
+}
+
+pub fn term_row_text(pane: TermPane, row: u32) -> str {
+    if row >= pane.rows {
+        return ""
+    }
+    pane.term.row_text(row.to_u64())
+}
+
+priv fn read_vt_u32_le(data: [u8], mut pos: u64) -> u32 fails { SnapshotError } {
+    if pos + 4u64 > data.len {
+        fail .Truncated
+    }
+    let v = data[pos].to_u32()
+        | (data[pos + 1u64].to_u32() << 8u32)
+        | (data[pos + 2u64].to_u32() << 16u32)
+        | (data[pos + 3u64].to_u32() << 24u32)
+    pos += 4u64
+    v
+}
+
+priv fn read_vt_u64_le(data: [u8], mut pos: u64) -> u64 fails { SnapshotError } {
+    let lo = read_vt_u32_le(data, mut pos)?.to_u64()
+    let hi = read_vt_u32_le(data, mut pos)?.to_u64()
+    lo | (hi << 32u64)
+}
+
+/// Serializes `TermPane` screen cells, ANSI styles, and cursor into a zstd-compressed `TRVT` v1 blob.
+pub fn encode_term_pane_zstd(pane: TermPane) -> Vec<u8> {
+    let vt_str = pane.term.format_vt(0u64)
+    let vt_bytes = std.bytes.of_str(vt_str)
+    let (cur_col, cur_row) = term_cursor_pos(pane)
+
+    let out = std.bytes.Bytes.with_capacity(32u64 + vt_bytes.len())
+    out.push_byte('T')
+    out.push_byte('R')
+    out.push_byte('V')
+    out.push_byte('T')
+    out.push_u32_le(SNAPSHOT_VERSION)
+    out.push_u32_le(pane.cols)
+    out.push_u32_le(pane.rows)
+    out.push_u32_le(cur_col)
+    out.push_u32_le(cur_row)
+    out.push_u64_le(vt_bytes.len())
+    out.push_bytes(vt_bytes)
+
+    let raw = std.bytes.Bytes.into_vec(move out)
+    compress_blob_zstd(raw)
+}
+
+/// Restores a `TermPane` from a zstd-compressed `TRVT` v1 blob.
+pub fn decode_term_pane_zstd(zstd_blob: [u8]) -> TermPane fails { SnapshotError } {
+    let data = decompress_blob_zstd(zstd_blob, MAX_SNAPSHOT_UNCOMPRESSED_BYTES)?
+    if data.len() < 32u64 {
+        fail .Truncated
+    }
+    if data[0u64] != 'T' || data[1u64] != 'R' || data[2u64] != 'V' || data[3u64] != 'T' {
+        fail .BadMagic
+    }
+
+    let pos: u64 = 4u64
+    let ver = read_vt_u32_le(data, mut pos)?
+    if ver != SNAPSHOT_VERSION {
+        fail .UnsupportedVersion
+    }
+
+    let cols = read_vt_u32_le(data, mut pos)?
+    let rows = read_vt_u32_le(data, mut pos)?
+    if cols == 0u32 || rows == 0u32 {
+        fail .InvalidDimensions
+    }
+    let cur_col = read_vt_u32_le(data, mut pos)?
+    let cur_row = read_vt_u32_le(data, mut pos)?
+    let stream_len = read_vt_u64_le(data, mut pos)?
+
+    if data.len() != (pos + stream_len) {
+        fail .Truncated
+    }
+
+    let pane = new_term_pane(cols, rows)
+    pane.term.feed(data[pos..(pos + stream_len)])
+
+    // Restore exact 1-based ANSI CUP cursor position and reset style state
+    let one_row = cur_row.to_u64() + 1u64
+    let one_col = cur_col.to_u64() + 1u64
+    let cup = "\x1b[0m\x1b[$one_row;${one_col}H"
+    pane.term.feed_str(cup)
+    pane.term.clear_dirty()
+    pane
+}
