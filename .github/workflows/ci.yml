@@ -1,0 +1,55 @@
+name: Blood Terrarium CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify-and-build:
+    name: Blood v0.0.27 Check, Lint, Test & Wasm32 Build
+    runs-on: ubuntu-24.04
+    env:
+      BLOOD_CPU: generic
+      BLOOD_TOOLCHAIN_AUTO: "1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install open-source LLVM/Clang & WebAssembly linker (lld / wasm-ld)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld curl
+
+      - name: Install Blood v0.0.27 toolchain
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v0.0.27/tools/install/install.sh -o install-blood.sh
+          sh install-blood.sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" --version
+
+      - name: Type-check & capability check (`blood check`)
+        working-directory: repo
+        run: blood check
+
+      - name: Architectural & safety lint (`blood lint`)
+        working-directory: repo
+        run: blood lint
+
+      - name: Run full unit, property-shrinking & 2000-tick E2E parity suite (`blood test`)
+        working-directory: repo
+        run: blood test
+
+      - name: Build & smoke-run native executable (`terrarium`)
+        working-directory: repo
+        run: |
+          mkdir -p target
+          blood build terrarium.main -o target/terrarium
+          ./target/terrarium
+
+      - name: Compile WebAssembly browser mirror module (`wasm32`)
+        working-directory: repo
+        run: |
+          blood build terrarium.wasm_main --target wasm32 -o target/terrarium_mirror.wasm
+          ls -lh target/terrarium_mirror.wasm

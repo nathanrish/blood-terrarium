@@ -14,7 +14,7 @@
 | **Phase 1** | `EPIC-1` | Headless SIMD Physics & Deterministic Bytecode VM Core | 3 (`F1.1`–`F1.3`) | 6 (`S1.1.1`–`S1.3.2`) | `[x] Done` |
 | **Phase 2** | `EPIC-2` | `bsqlite` Deterministic Time-Machine & Timeline Forking | 3 (`F2.1`–`F2.3`) | 6 (`S2.1.1`–`S2.3.2`) | `[x] Done` |
 | **Phase 3** | `EPIC-3` | Native GPU Terminal Multiplexer (`vt` + `pty` + `ui`) | 3 (`F3.1`–`F3.3`) | 6 (`S3.1.1`–`S3.3.2`) | `[x] Done` |
-| **Phase 4** | `EPIC-4` | Live WebAssembly Browser Mirror & Delta Streaming (`wasm32`) | 3 (`F4.1`–`F4.3`) | 6 (`S4.1.1`–`S4.3.2`) | `[~] In Progress` |
+| **Phase 4** | `EPIC-4` | Live WebAssembly Browser Mirror & Delta Streaming (`wasm32`) | 3 (`F4.1`–`F4.3`) | 6 (`S4.1.1`–`S4.3.2`) | `[x] Done` |
 
 ---
 
@@ -442,7 +442,7 @@ Deliver the `wasm32` client entrypoint (`ui.web`), detached local browser histor
   - [x] `blood check`, `blood lint`, and `blood test` pass with exit code `0`.
 
 #### Story `S4.3.2`: 2,000-Tick End-to-End Host-to-Wasm Parity Suite & Open-Source CI Workflow
-- **Status:** `[ ] Pending`
+- **Status:** `[x] Done`
 - **Description:** Build the full end-to-end 2,000-tick integration & parity verification test (`parity_e2e_tests.blood`) exercising canned shell output, organism feeding/mutation, timeline forking, WebSocket binary framing, and `MirrorViewer` verification across 16 keyframe checkpoints, plus an open-source GitHub Actions CI workflow (`.github/workflows/ci.yml`) running `blood check`, `blood lint`, `blood test`, and `wasm32` target checks on Linux/Windows.
 - **Target Files:** `repo/parity_e2e_tests.blood`, `.github/workflows/ci.yml`
 - **Unit Test Specification (`repo/parity_e2e_tests.blood`):**
@@ -451,6 +451,6 @@ Deliver the `wasm32` client entrypoint (`ui.web`), detached local browser histor
   - `16 / 16` keyframe Blake3 `state_hash` checkpoints match bit-for-bit across 2,000 ticks.
   - Full repository passes `blood check`, `blood lint`, and `blood test` with zero warnings or errors.
 - **Acceptance Criteria:**
-  - [ ] Phase 4 Gate met: End-to-end 2,000-tick parity suite passes with `0` drift alerts.
-  - [ ] `.github/workflows/ci.yml` automates open-source toolchain install, `blood check`, `blood lint`, and `blood test`.
-  - [ ] All 24 stories in `dl.md` marked `[x]` Done with green unit tests.
+  - [x] Phase 4 Gate met: End-to-end 2,000-tick parity suite passes with `0` drift alerts.
+  - [x] `.github/workflows/ci.yml` automates open-source toolchain install, `blood check`, `blood lint`, and `blood test`.
+  - [x] All 24 stories in `dl.md` marked `[x]` Done with green unit tests.

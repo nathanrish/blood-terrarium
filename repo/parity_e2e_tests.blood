@@ -1,0 +1,71 @@
+namespace terrarium
+
+test "2000-tick end-to-end host to wasm mirror parity passes all 16 keyframe Blake3 checkpoints" {
+    provide { std.sys.MemFs, PtyIo.Scripted, DeltaStream.Memory, std.tasks.Tasks.Deterministic } {
+        let store = open_timeline_store("e2e_parity_2000.db")?
+        let session = new_mux_session(move store, "e2e-terrarium", 2026_12_30u64, 64u64, 80u32, 24u32)?
+        defer close_mux_session(move session)
+
+        let hub = new_broadcaster_hub()
+        let cid = subscribe_mirror_client(mut hub, mut session, 0u64, DEFAULT_SUBSCRIBER_RING_CAP)?
+        let viewer = new_mirror_viewer(cid, DEFAULT_BROWSER_HISTORY_CAP)
+        let _ = poll_mirror_viewer(mut viewer)?
+
+        // Schedule realistic compiler & stderr bursts across the 2,000-tick session
+        PtyScriptControl.schedule_output(0u32, 25u64, std.bytes.of_str("$ blood check\r\n"))
+        PtyScriptControl.schedule_output(0u32, 140u64, std.bytes.of_str("\x1b[32mok: check (0.18s)\x1b[0m\r\n"))
+        PtyScriptControl.schedule_output(0u32, 410u64, std.bytes.of_str("$ blood test\r\n"))
+        PtyScriptControl.schedule_output(0u32, 730u64, std.bytes.of_str("\x1b[1;31mstderr: thermal spike detected\x1b[0m\r\n"))
+        PtyScriptControl.schedule_output(0u32, 1_310u64, std.bytes.of_str("\x1b[36mbench: 71.5us / 100k organisms\x1b[0m\r\n"))
+        PtyScriptControl.schedule_output(0u32, 1_850u64, std.bytes.of_str("\x1b[32mok: 16/16 checkpoints verified\x1b[0m\r\n"))
+
+        let checkpoints_verified: u64 = 0u64
+
+        for tick in 1u64..=2_000u64 {
+            PtyScriptControl.set_script_tick(tick)
+
+            if (tick % 300u64) == 0u64 {
+                queue_pane_keys(mut session, 0u64, std.bytes.of_str("status\n"))?
+            }
+            if (tick % 250u64) == 0u64 {
+                queue_pane_heat_inject(
+                    mut session,
+                    0u64,
+                    ((tick / 10u64) % 40u64).to_u32(),
+                    ((tick / 25u64) % 16u64).to_u32(),
+                    1.8f32,
+                )?
+            }
+            // Mid-run live terminal resize from 80x24 -> 100x30 at tick 1,000
+            if tick == 1_000u64 {
+                queue_pane_resize(mut session, 0u64, 100u32, 30u32)?
+            }
+
+            step_mux_session_tick(mut session)?
+            broadcast_session_tick(mut hub, mut session)?
+            let _ = poll_mirror_viewer(mut viewer)?
+
+            if (tick % KEYFRAME_INTERVAL) == 0u64 {
+                assert viewer.live_client.drift_alerts.is_empty()
+                assert mirror_viewer_displayed_tick(viewer) == tick
+                assert mirror_viewer_displayed_hash(viewer) == world_state_hash(session.panes[0u64].world)
+                checkpoints_verified += 1u64
+            }
+        }
+
+        // All 16 periodic 120-tick checkpoints (120..=1920) + final tick 2,000 must match bit-for-bit
+        assert checkpoints_verified == 16u64
+        assert viewer.live_client.drift_alerts.is_empty()
+        assert viewer.live_client.resync_count == 0u64
+        // 1 initial handshake heartbeat + 16 periodic 120-tick heartbeats = 17 verified heartbeats
+        assert viewer.live_client.verified_heartbeats == 17u64
+
+        assert mirror_viewer_displayed_tick(viewer) == 2_000u64
+        assert mirror_viewer_displayed_hash(viewer) == world_state_hash(session.panes[0u64].world)
+        assert viewer.live_client.world.cols == 100u32 && viewer.live_client.world.rows == 30u32
+
+        for r in 0u32..10u32 {
+            assert term_row_text(viewer.live_client.term, r) == term_row_text(session.panes[0u64].term, r)
+        }
+    }
+}
