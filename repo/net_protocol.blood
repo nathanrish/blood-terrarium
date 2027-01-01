@@ -1,0 +1,283 @@
+namespace terrarium
+
+pub const WIRE_TAG_HANDSHAKE: u8 = 0x01u8
+pub const WIRE_TAG_LIVE_DELTA: u8 = 0x02u8
+pub const WIRE_TAG_PARITY_HEARTBEAT: u8 = 0x03u8
+pub const WIRE_TAG_RESYNC_REQUEST: u8 = 0x04u8
+pub const WIRE_HEADER_LEN: u64 = 13u64
+
+@derive(Copy, Eq, Show)
+pub enum ProtocolError {
+    BadMagic
+    BadFrameTag
+    ChecksumMismatch
+    TruncatedFrame
+    MalformedPayload
+}
+
+@derive(Eq, Show)
+pub struct HandshakeMsg {
+    pub timeline_id: i64
+    pub initial_seed: u64
+    pub cols: u32
+    pub rows: u32
+    pub keyframe_tick: u64
+    pub organism_count: u64
+    pub state_hash: [u8; 32]
+    pub tape_state: Vec<u8>
+    pub world_blob_zstd: Vec<u8>
+    pub vt_blob_zstd: Vec<u8>
+}
+
+@derive(Eq, Show)
+pub struct LiveDeltaMsg {
+    pub tick: u64
+    pub events: Vec<DeltaEventRecord>
+}
+
+@derive(Copy, Eq, Show)
+pub struct ParityHeartbeatMsg {
+    pub tick: u64
+    pub state_hash: [u8; 32]
+}
+
+@derive(Copy, Eq, Show)
+pub struct ResyncRequestMsg {
+    pub timeline_id: i64
+    pub last_good_tick: u64
+    pub reason_code: u8
+}
+
+@derive(Eq, Show)
+pub enum WireFrame {
+    Handshake(HandshakeMsg)
+    LiveDelta(LiveDeltaMsg)
+    ParityHeartbeat(ParityHeartbeatMsg)
+    ResyncRequest(ResyncRequestMsg)
+}
+
+priv fn wire_read_u8(data: [u8], mut pos: u64) -> u8 fails { ProtocolError } {
+    if pos >= data.len {
+        fail .TruncatedFrame
+    }
+    let v = data[pos]
+    pos += 1u64
+    v
+}
+
+priv fn wire_read_u16_le(data: [u8], mut pos: u64) -> u16 fails { ProtocolError } {
+    if pos + 2u64 > data.len {
+        fail .TruncatedFrame
+    }
+    let v = data[pos].to_u16() | (data[pos + 1u64].to_u16() << 8u16)
+    pos += 2u64
+    v
+}
+
+priv fn wire_read_u32_le(data: [u8], mut pos: u64) -> u32 fails { ProtocolError } {
+    if pos + 4u64 > data.len {
+        fail .TruncatedFrame
+    }
+    let v = data[pos].to_u32()
+        | (data[pos + 1u64].to_u32() << 8u32)
+        | (data[pos + 2u64].to_u32() << 16u32)
+        | (data[pos + 3u64].to_u32() << 24u32)
+    pos += 4u64
+    v
+}
+
+priv fn wire_read_u64_le(data: [u8], mut pos: u64) -> u64 fails { ProtocolError } {
+    let lo = wire_read_u32_le(data, mut pos)?.to_u64()
+    let hi = wire_read_u32_le(data, mut pos)?.to_u64()
+    lo | (hi << 32u64)
+}
+
+priv fn wire_read_vec(data: [u8], mut pos: u64) -> Vec<u8> fails { ProtocolError } {
+    let len = wire_read_u32_le(data, mut pos)?.to_u64()
+    if pos + len > data.len {
+        fail .TruncatedFrame
+    }
+    let out = data[pos..(pos + len)].to_vec()
+    pos += len
+    out
+}
+
+priv fn wire_push_vec(mut out: std.bytes.Bytes, blob: [u8]) {
+    out.push_u32_le(blob.len.to_u32())
+    out.push_bytes(blob)
+}
+
+priv fn compute_wire_crc32c(tag: u8, body: [u8]) -> u32 {
+    let crc = std.hash.crc32c([tag])
+    std.hash.crc32c_from(crc, body)
+}
+
+/// Encodes a `WireFrame` (`0x01..0x04`) into a length-prefixed, CRC32C-verified `TRW1` binary frame.
+pub fn encode_wire_frame(frame: WireFrame) -> Vec<u8> {
+    let body = std.bytes.Bytes.with_capacity(128u64)
+    let tag: u8 = match frame {
+        .Handshake(hs) => {
+            body.push_u64_le(hs.timeline_id.to_u64())
+            body.push_u64_le(hs.initial_seed)
+            body.push_u32_le(hs.cols)
+            body.push_u32_le(hs.rows)
+            body.push_u64_le(hs.keyframe_tick)
+            body.push_u64_le(hs.organism_count)
+            body.push_bytes(hs.state_hash)
+            wire_push_vec(mut body, hs.tape_state)
+            wire_push_vec(mut body, hs.world_blob_zstd)
+            wire_push_vec(mut body, hs.vt_blob_zstd)
+            WIRE_TAG_HANDSHAKE
+        }
+        .LiveDelta(ld) => {
+            body.push_u64_le(ld.tick)
+            body.push_u16_le(ld.events.len().to_u16())
+            for i in 0u64..ld.events.len() {
+                let ev = ld.events[i]
+                body.push_u32_le(ev.seq)
+                body.push_byte(delta_kind_code(ev.kind).to_u8())
+                wire_push_vec(mut body, ev.payload)
+            }
+            WIRE_TAG_LIVE_DELTA
+        }
+        .ParityHeartbeat(hb) => {
+            body.push_u64_le(hb.tick)
+            body.push_bytes(hb.state_hash)
+            WIRE_TAG_PARITY_HEARTBEAT
+        }
+        .ResyncRequest(rq) => {
+            body.push_u64_le(rq.timeline_id.to_u64())
+            body.push_u64_le(rq.last_good_tick)
+            body.push_byte(rq.reason_code)
+            WIRE_TAG_RESYNC_REQUEST
+        }
+    }
+
+    let body_slice = body.view_of()
+    let crc = compute_wire_crc32c(tag, body_slice)
+
+    let out = std.bytes.Bytes.with_capacity(WIRE_HEADER_LEN + body_slice.len)
+    out.push_byte('T')
+    out.push_byte('R')
+    out.push_byte('W')
+    out.push_byte('1')
+    out.push_byte(tag)
+    out.push_u32_le(body_slice.len.to_u32())
+    out.push_u32_le(crc)
+    out.push_bytes(body_slice)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Decodes and CRC32C-validates a `TRW1` binary frame into a typed `WireFrame`.
+pub fn decode_wire_frame(raw: [u8]) -> WireFrame fails { ProtocolError } {
+    if raw.len < WIRE_HEADER_LEN {
+        fail .TruncatedFrame
+    }
+    if raw[0u64] != 'T' || raw[1u64] != 'R' || raw[2u64] != 'W' || raw[3u64] != '1' {
+        fail .BadMagic
+    }
+
+    let tag = raw[4u64]
+    if tag < WIRE_TAG_HANDSHAKE || tag > WIRE_TAG_RESYNC_REQUEST {
+        fail .BadFrameTag
+    }
+
+    let hdr_pos: u64 = 5u64
+    let body_len = wire_read_u32_le(raw, mut hdr_pos)?.to_u64()
+    let expected_crc = wire_read_u32_le(raw, mut hdr_pos)?
+
+    if raw.len != (WIRE_HEADER_LEN + body_len) {
+        fail .TruncatedFrame
+    }
+
+    let body = raw[WIRE_HEADER_LEN..(WIRE_HEADER_LEN + body_len)]
+    let actual_crc = compute_wire_crc32c(tag, body)
+    if actual_crc != expected_crc {
+        fail .ChecksumMismatch
+    }
+
+    let pos: u64 = 0u64
+    match tag {
+        0x01u8 => {
+            let timeline_id = wire_read_u64_le(body, mut pos)?.cast_signed()
+            let initial_seed = wire_read_u64_le(body, mut pos)?
+            let cols = wire_read_u32_le(body, mut pos)?
+            let rows = wire_read_u32_le(body, mut pos)?
+            if cols == 0u32 || rows == 0u32 {
+                fail .MalformedPayload
+            }
+            let keyframe_tick = wire_read_u64_le(body, mut pos)?
+            let organism_count = wire_read_u64_le(body, mut pos)?
+            if pos + 32u64 > body.len {
+                fail .TruncatedFrame
+            }
+            let state_hash = [0u8; 32]
+            for h_i in 0u64..32u64 {
+                state_hash[h_i] = body[pos + h_i]
+            }
+            pos += 32u64
+            let tape_state = wire_read_vec(body, mut pos)?
+            let world_blob_zstd = wire_read_vec(body, mut pos)?
+            let vt_blob_zstd = wire_read_vec(body, mut pos)?
+            if pos != body.len {
+                fail .MalformedPayload
+            }
+            .Handshake(HandshakeMsg {
+                timeline_id,
+                initial_seed,
+                cols,
+                rows,
+                keyframe_tick,
+                organism_count,
+                state_hash,
+                tape_state,
+                world_blob_zstd,
+                vt_blob_zstd,
+            })
+        }
+        0x02u8 => {
+            let tick = wire_read_u64_le(body, mut pos)?
+            let count = wire_read_u16_le(body, mut pos)?.to_u64()
+            let events = Vec.with_capacity<DeltaEventRecord>(count)
+            for _ in 0u64..count {
+                let seq = wire_read_u32_le(body, mut pos)?
+                let kind_byte = wire_read_u8(body, mut pos)?.to_i64()
+                let kind = delta_kind_from_code(kind_byte) catch {
+                    _ => fail .MalformedPayload
+                }
+                let payload = wire_read_vec(body, mut pos)?
+                events.push(DeltaEventRecord {
+                    tick,
+                    seq,
+                    kind,
+                    payload,
+                })
+            }
+            if pos != body.len {
+                fail .MalformedPayload
+            }
+            .LiveDelta(LiveDeltaMsg { tick, events })
+        }
+        0x03u8 => {
+            if body.len != 40u64 {
+                fail .MalformedPayload
+            }
+            let tick = wire_read_u64_le(body, mut pos)?
+            let state_hash = [0u8; 32]
+            for h_i in 0u64..32u64 {
+                state_hash[h_i] = body[pos + h_i]
+            }
+            .ParityHeartbeat(ParityHeartbeatMsg { tick, state_hash })
+        }
+        0x04u8 => {
+            if body.len != 17u64 {
+                fail .MalformedPayload
+            }
+            let timeline_id = wire_read_u64_le(body, mut pos)?.cast_signed()
+            let last_good_tick = wire_read_u64_le(body, mut pos)?
+            let reason_code = wire_read_u8(body, mut pos)?
+            .ResyncRequest(ResyncRequestMsg { timeline_id, last_good_tick, reason_code })
+        }
+        _ => fail .BadFrameTag
+    }
+}

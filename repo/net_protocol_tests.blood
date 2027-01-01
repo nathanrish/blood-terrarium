@@ -1,0 +1,100 @@
+namespace terrarium
+
+test "all 4 binary wire frames round-trip with exact payload fidelity" (seed: u64, mut t: std.Tape) {
+    let rng = std.tape.fresh(seed)
+    let w = init_world(12u64, 80u32, 24u32, mut rng)
+    let pane = new_term_pane(80u32, 24u32)
+    let kf = pack_world_keyframe_zstd(w, rng, encode_term_pane_zstd(pane))
+
+    // 1. 0x01 Handshake round-trip
+    let f_hs = WireFrame.Handshake(HandshakeMsg {
+        timeline_id: 1i64,
+        initial_seed: seed,
+        cols: 80u32,
+        rows: 24u32,
+        keyframe_tick: 120u64,
+        organism_count: kf.organism_count,
+        state_hash: kf.state_hash,
+        tape_state: kf.tape_state,
+        world_blob_zstd: kf.world_blob_zstd,
+        vt_blob_zstd: kf.vt_blob_zstd,
+    })
+    let raw_hs = encode_wire_frame(f_hs.clone())
+    assert decode_wire_frame(raw_hs)? == f_hs
+
+    // 2. 0x02 LiveDelta round-trip + < 64B single-keystroke & < 1KB shell line budget check
+    let key_byte = (65u64 + t.pick(26u64)).to_u8()
+    let f_delta_small = WireFrame.LiveDelta(LiveDeltaMsg {
+        tick: 121u64,
+        events: [DeltaEventRecord {
+            tick: 121u64,
+            seq: 0u32,
+            kind: .KeyIn,
+            payload: [key_byte].to_vec(),
+        }],
+    })
+    let raw_small = encode_wire_frame(f_delta_small.clone())
+    assert raw_small.len() < 64u64
+    assert decode_wire_frame(raw_small)? == f_delta_small
+
+    let f_delta_line = WireFrame.LiveDelta(LiveDeltaMsg {
+        tick: 122u64,
+        events: [DeltaEventRecord {
+            tick: 122u64,
+            seq: 0u32,
+            kind: .PtyOut,
+            payload: t.bytes(120u64),
+        }],
+    })
+    let raw_line = encode_wire_frame(f_delta_line.clone())
+    assert raw_line.len() < 1_024u64
+    assert decode_wire_frame(raw_line)? == f_delta_line
+
+    // 3. 0x03 ParityHeartbeat round-trip
+    let f_hb = WireFrame.ParityHeartbeat(ParityHeartbeatMsg {
+        tick: 240u64,
+        state_hash: world_state_hash(w),
+    })
+    let raw_hb = encode_wire_frame(f_hb.clone())
+    assert raw_hb.len() == 53u64
+    assert decode_wire_frame(raw_hb)? == f_hb
+
+    // 4. 0x04 ResyncRequest round-trip
+    let f_rq = WireFrame.ResyncRequest(ResyncRequestMsg {
+        timeline_id: 1i64,
+        last_good_tick: 120u64,
+        reason_code: 2u8,
+    })
+    let raw_rq = encode_wire_frame(f_rq.clone())
+    assert raw_rq.len() == 30u64
+    assert decode_wire_frame(raw_rq)? == f_rq
+}
+
+test "wire decoder rejects unknown frame tags, CRC mismatches, and truncated payloads" {
+    let f_rq = WireFrame.ResyncRequest(ResyncRequestMsg {
+        timeline_id: 7i64,
+        last_good_tick: 360u64,
+        reason_code: 1u8,
+    })
+    let valid = encode_wire_frame(f_rq)
+
+    // Bad magic
+    let bad_magic = valid.clone()
+    bad_magic[0u64] = 'X'
+    assert (try decode_wire_frame(bad_magic)).err() == .Some(.BadMagic)
+
+    // Unknown frame tag (0x99)
+    let bad_tag = valid.clone()
+    bad_tag[4u64] = 0x99u8
+    assert (try decode_wire_frame(bad_tag)).err() == .Some(.BadFrameTag)
+
+    // Single-bit payload flip -> CRC32C ChecksumMismatch
+    let corrupted = valid.clone()
+    let last_idx = corrupted.len() - 1u64
+    corrupted[last_idx] = corrupted[last_idx] ^ 1u8
+    assert (try decode_wire_frame(corrupted)).err() == .Some(.ChecksumMismatch)
+
+    // Truncated header & truncated body
+    assert (try decode_wire_frame(valid[0u64..8u64])).err() == .Some(.TruncatedFrame)
+    assert (try decode_wire_frame(valid[0u64..(valid.len() - 1u64)])).err() == .Some(.TruncatedFrame)
+}

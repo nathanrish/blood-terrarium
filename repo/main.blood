@@ -79,7 +79,12 @@ pub fn mux_self_check() -> bool {
             dispatch_scrubber_msg(mut scrub, mut session, 0u64, .ForkConfirmed("mux-fork"))?
             dispatch_scrubber_msg(mut scrub, mut session, 0u64, .ResumeClicked)?
             let branch = scrub.active_timeline_id
-            branch != tl0 && lum > 0u32 && !scene.hud_text.is_empty()
+            let wire = encode_wire_frame(.ParityHeartbeat(ParityHeartbeatMsg {
+                tick: 1u64,
+                state_hash: world_state_hash(session.panes[0u64].world),
+            }))
+            let wire_ok = (try decode_wire_frame(wire)).is_ok()
+            branch != tl0 && lum > 0u32 && !scene.hud_text.is_empty() && wire_ok
         }
         res ?? false
     }

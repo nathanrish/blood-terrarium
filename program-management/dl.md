@@ -361,7 +361,7 @@ Render the terminal character cells, 100k organism particle/energy overlay, and 
 Implement the framing codec for `0x01 Handshake` (TimelineMeta + zstd Keyframe), `0x02 Live Delta Frame` (`[tick][count][events...]`), `0x03 Parity Heartbeat` (`[tick][state_hash: 32B]`), and `0x04 Resync Request`.
 
 #### Story `S4.1.1`: Wire Frame Encoder/Decoder (`0x01` Handshake, `0x02` Delta, `0x03` Parity, `0x04` Resync)
-- **Status:** `[ ] Pending`
+- **Status:** `[x] Done`
 - **Description:** Implement zero-`unsafe` binary wire framing in `repo/net_protocol.blood` with length-prefixed frames, CRC32C / magic integrity checks (`std.hash.crc32c`), and typed encode/decode for all 4 protocol message types.
 - **Target Files:** `repo/net_protocol.blood`, `repo/net_protocol_tests.blood`
 - **Unit Test Specification (`repo/net_protocol_tests.blood`):**
@@ -371,9 +371,9 @@ Implement the framing codec for `0x01 Handshake` (TimelineMeta + zstd Keyframe),
   - Single-tick idle or typical keystroke `0x02 Live Delta Frame` encodes in `< 64 bytes` (`< 1 KB` for standard terminal line bursts).
   - 100% fuzz/property-tested against malformed untrusted network bytes.
 - **Acceptance Criteria:**
-  - [ ] Pure `[u8]` / `std.bytes.Bytes` implementation (`needs {}`, compiles identically on Native and `wasm32`).
-  - [ ] Includes CRC32C frame integrity check via `std.hash.crc32c`.
-  - [ ] `blood check`, `blood lint`, and `blood test` pass with exit code `0`.
+  - [x] Pure `[u8]` / `std.bytes.Bytes` implementation (`needs {}`, compiles identically on Native and `wasm32`).
+  - [x] Includes CRC32C frame integrity check via `std.hash.crc32c`.
+  - [x] `blood check`, `blood lint`, and `blood test` pass with exit code `0`.
 
 #### Story `S4.1.2`: Stream Chunker, Backpressure Ring-Buffer & Late-Joiner Catch-Up Planner
 - **Status:** `[ ] Pending`
