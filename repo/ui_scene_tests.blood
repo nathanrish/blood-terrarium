@@ -1,0 +1,58 @@
+namespace terrarium
+
+test "build_terrarium_scene maps terminal glyphs, energy color palette, and culls off-viewport entities" {
+    // 1. Verify monotonic luminance scaling across organism energy tiers
+    let c_dead = energy_to_rgba(0.0f32)
+    let c_low = energy_to_rgba(0.2f32)
+    let c_mid = energy_to_rgba(0.8f32)
+    let c_high = energy_to_rgba(1.8f32)
+
+    assert rgba_luminance_sum(c_dead) < rgba_luminance_sum(c_low)
+    assert rgba_luminance_sum(c_low) < rgba_luminance_sum(c_mid)
+    assert rgba_luminance_sum(c_mid) < rgba_luminance_sum(c_high)
+
+    // 2. Build scene from 80x24 TermPane + 1,000 organisms (including dead & off-viewport entities)
+    let tape = std.tape.fresh(3301u64)
+    let term = new_term_pane(80u32, 24u32)
+    feed_term_bytes(mut term, std.bytes.of_str("\x1b[32mREADY\x1b[0m\r\n"))
+
+    let world = init_world(998u64, 80u32, 24u32, mut tape)
+    let _ = bridge_term_to_heat(mut term, mut world)
+    world.tick = 420u64
+
+    // Add 1 dead organism (energy = 0.0) and 1 off-viewport organism (x = 999.0)
+    world.organisms.push(Organism {
+        x: 10.0f32,
+        y: 10.0f32,
+        vx: 0.0f32,
+        vy: 0.0f32,
+        energy: 0.0f32,
+        genome_idx: 0u32,
+        pc: 0u8,
+    })
+    world.organisms.push(Organism {
+        x: 999.0f32,
+        y: 10.0f32,
+        vx: 0.0f32,
+        vy: 0.0f32,
+        energy: 1.5f32,
+        genome_idx: 0u32,
+        pc: 0u8,
+    })
+    assert world.organisms.len() == 1_000u64
+
+    let vp = default_scene_viewport(80u32, 24u32)
+    let scene = build_terrarium_scene("root-alpha", term, world, 500u64, false, vp)
+
+    assert scene.glyphs.len() == 5u64 // R, E, A, D, Y
+    assert scene.glyphs[0u64].codepoint == 82u32 // 'R'
+    assert scene.glyphs[0u64].fg == Rgba8 { r: 74u8, g: 222u8, b: 128u8, a: 255u8 }
+
+    assert scene.living_count == 999u64 // 998 initial + 1 off-viewport living; 1 dead excluded
+    assert scene.culled_count == 2u64   // 1 dead + 1 off-viewport culled
+    assert scene.particles.len() == 998u64
+
+    assert scene.hud_text.contains("[LIVE] root-alpha")
+    assert scene.hud_text.contains("tick 420/500")
+    assert scene.hud_text.contains("living 999/1000")
+}

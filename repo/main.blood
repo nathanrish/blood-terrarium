@@ -63,8 +63,18 @@ pub fn mux_self_check() -> bool {
             step_mux_session_tick(mut session)?
             let tl0 = session.panes[0u64].active_timeline_id
             let _ = seek_mux_pane(mut session, 0u64, tl0, 1u64)?
+            let vp = default_scene_viewport(80u32, 24u32)
+            let scene = build_terrarium_scene(
+                session.panes[0u64].title,
+                session.panes[0u64].term,
+                session.panes[0u64].world,
+                session.panes[0u64].max_tick,
+                session.panes[0u64].paused,
+                vp,
+            )
+            let lum = rgba_luminance_sum(energy_to_rgba(1.0f32))
             let branch = fork_mux_pane_timeline(mut session, 0u64, 1u64, "mux-fork")?
-            branch != tl0
+            branch != tl0 && lum > 0u32 && !scene.hud_text.is_empty()
         }
         res ?? false
     }

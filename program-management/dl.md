@@ -322,7 +322,7 @@ Isolate all OS process/PTY and wall-clock timing behind Blood typed services (`s
 Render the terminal character cells, 100k organism particle/energy overlay, and bottom timeline scrubber/fork bar using Blood's `ui` architecture (`ui.Scene` / `ui.FakeShell` testable headless model + `ui.app` native desktop runner).
 
 #### Story `S3.3.1`: GPU Render-Plan Builder for Terminal Grid & Organism Particle Overlay
-- **Status:** `[ ] Pending`
+- **Status:** `[x] Done`
 - **Description:** Implement `RenderFrameModel` and `build_terrarium_scene` transforming `TermPane` cells + `Organism.SoA` (`x`, `y`, `energy`) + HUD telemetry (FPS, tick, living count, timeline name) into declarative `ui` draw primitives / vertex batches with energy-mapped color palettes (high-energy organisms glow warm gold/crimson; starving organisms dim to slate) and spatial viewport culling/LOD batching for 100k entities.
 - **Target Files:** `repo/ui_scene.blood`, `repo/ui_scene_tests.blood`
 - **Unit Test Specification (`repo/ui_scene_tests.blood`):**
@@ -331,9 +331,9 @@ Render the terminal character cells, 100k organism particle/energy overlay, and 
   - Scene generation borrows `Organism.SoA.View` directly without cloning the 100k organism arrays.
   - Headless UI scene construction is 100% unit-testable without opening an OS window.
 - **Acceptance Criteria:**
-  - [ ] Pure scene/view-model layer has zero OS windowing side effects during tests.
-  - [ ] Renders terminal cells, organism overlay, and frame-time/population HUD indicators.
-  - [ ] `blood check`, `blood lint`, and `blood test` pass with exit code `0`.
+  - [x] Pure scene/view-model layer has zero OS windowing side effects during tests.
+  - [x] Renders terminal cells, organism overlay, and frame-time/population HUD indicators.
+  - [x] `blood check`, `blood lint`, and `blood test` pass with exit code `0`.
 
 #### Story `S3.3.2`: Interactive Timeline Scrubber Bar, Fork Controls & Native `main.blood` Entrypoint
 - **Status:** `[ ] Pending`

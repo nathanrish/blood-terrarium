@@ -1,0 +1,207 @@
+namespace terrarium
+
+@derive(Copy, Eq, Show)
+pub struct Rgba8 {
+    pub r: u8
+    pub g: u8
+    pub b: u8
+    pub a: u8
+}
+
+pub fn rgba_luminance_sum(c: Rgba8) -> u32 {
+    c.r.to_u32() + c.g.to_u32() + c.b.to_u32()
+}
+
+/// Maps organism metabolic energy monotonically into a bioluminescent RGBA8 color palette:
+/// dead (0.0) -> dim slate, starving (< 0.4) -> crimson ember, healthy (< 1.2) -> warm amber, thriving (>= 1.2) -> incandescent gold.
+pub fn energy_to_rgba(energy: f32) -> Rgba8 {
+    if energy <= 0.0f32 || energy.is_nan() {
+        return Rgba8 { r: 36u8, g: 42u8, b: 54u8, a: 48u8 }
+    }
+
+    let clamped = energy.clamp(0.0f32, 2.0f32)
+    if clamped < 0.4f32 {
+        let t = clamped / 0.4f32
+        let r = (150.0f32 + (t * 70.0f32)).to_u32_sat().to_u8()
+        let g = (44.0f32 + (t * 36.0f32)).to_u32_sat().to_u8()
+        let b = (56.0f32 + (t * 10.0f32)).to_u32_sat().to_u8()
+        return Rgba8 { r, g, b, a: 185u8 }
+    }
+
+    if clamped < 1.2f32 {
+        let t = (clamped - 0.4f32) / 0.8f32
+        let r = (220.0f32 + (t * 30.0f32)).to_u32_sat().to_u8()
+        let g = (80.0f32 + (t * 125.0f32)).to_u32_sat().to_u8()
+        let b = (66.0f32 + (t * 34.0f32)).to_u32_sat().to_u8()
+        return Rgba8 { r, g, b, a: 230u8 }
+    }
+
+    let t = (clamped - 1.2f32) / 0.8f32
+    let g = (205.0f32 + (t * 50.0f32)).to_u32_sat().to_u8()
+    let b = (100.0f32 + (t * 120.0f32)).to_u32_sat().to_u8()
+    Rgba8 { r: 255u8, g, b, a: 255u8 }
+}
+
+priv fn vt_color_to_rgba(c: vt.Color) -> Rgba8 {
+    match c {
+        .Default => Rgba8 { r: 226u8, g: 232u8, b: 240u8, a: 255u8 }
+        .Rgb { r, g, b } => Rgba8 { r, g, b, a: 255u8 }
+        .Indexed(idx) => {
+            match idx {
+                1u8 | 9u8 => Rgba8 { r: 248u8, g: 113u8, b: 113u8, a: 255u8 }
+                2u8 | 10u8 => Rgba8 { r: 74u8, g: 222u8, b: 128u8, a: 255u8 }
+                3u8 | 11u8 => Rgba8 { r: 250u8, g: 204u8, b: 21u8, a: 255u8 }
+                4u8 | 12u8 => Rgba8 { r: 96u8, g: 165u8, b: 250u8, a: 255u8 }
+                5u8 | 13u8 => Rgba8 { r: 192u8, g: 132u8, b: 252u8, a: 255u8 }
+                6u8 | 14u8 => Rgba8 { r: 45u8, g: 212u8, b: 191u8, a: 255u8 }
+                _ => Rgba8 { r: 226u8, g: 232u8, b: 240u8, a: 255u8 }
+            }
+        }
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub struct GlyphDrawCmd {
+    pub col: u32
+    pub row: u32
+    pub codepoint: u32
+    pub fg: Rgba8
+    pub heat_bg_alpha: u8
+}
+
+@derive(Copy, Eq, Show)
+pub struct ParticleInstance {
+    pub x_px: f32
+    pub y_px: f32
+    pub radius_px: f32
+    pub color: Rgba8
+}
+
+@derive(Copy, Eq, Show)
+pub struct SceneViewport {
+    pub width_px: f32
+    pub height_px: f32
+    pub cell_w_px: f32
+    pub cell_h_px: f32
+    pub cull_dead: bool
+    pub max_particles: u64
+}
+
+pub fn default_scene_viewport(cols: u32, rows: u32) -> SceneViewport {
+    let cw = 9.0f32
+    let ch = 18.0f32
+    SceneViewport {
+        width_px: cols.to_f32() * cw,
+        height_px: rows.to_f32() * ch,
+        cell_w_px: cw,
+        cell_h_px: ch,
+        cull_dead: true,
+        max_particles: 100_000u64,
+    }
+}
+
+pub struct TerrariumSceneFrame {
+    pub timeline_title: str
+    pub tick: u64
+    pub max_tick: u64
+    pub living_count: u64
+    pub culled_count: u64
+    pub cursor_col: u32
+    pub cursor_row: u32
+    pub hud_text: str
+    pub glyphs: Vec<GlyphDrawCmd>
+    pub particles: Vec<ParticleInstance>
+}
+
+/// Pure zero-copy scene builder transforming `TermPane` + `Organism.SoA.View` into GPU draw batches.
+/// Shared identically between the Native `pkg/ui` desktop host and `wasm32` `pkg/ui.web` browser mirror.
+pub fn build_terrarium_scene(
+    title: str,
+    term: TermPane,
+    world: World,
+    max_tick: u64,
+    paused: bool,
+    vp: SceneViewport,
+) -> TerrariumSceneFrame {
+    let glyphs: Vec<GlyphDrawCmd> = []
+    let g_rows = std.num.min(term.rows, world.rows)
+    let g_cols = std.num.min(term.cols, world.cols)
+
+    for r in 0u32..g_rows {
+        for c in 0u32..g_cols {
+            let cell = term.term.cell(r.to_u64(), c.to_u64())
+            let heat = read_heat_at(world, c.to_f32() + 0.5f32, r.to_f32() + 0.5f32)
+            let heat_alpha = (heat.clamp(0.0f32, 3.0f32) * 50.0f32).to_u32_sat().to_u8()
+
+            if !cell.is_empty() && cell.codepoint() > 32u32 {
+                let fg_vt = term_cell_fg(term, c, r)
+                glyphs.push(GlyphDrawCmd {
+                    col: c,
+                    row: r,
+                    codepoint: cell.codepoint(),
+                    fg: vt_color_to_rgba(fg_vt),
+                    heat_bg_alpha: heat_alpha,
+                })
+            }
+        }
+    }
+
+    let total_orgs = world.organisms.len()
+    let cap_limit = if vp.max_particles == 0u64 { 1u64 } else { vp.max_particles }
+    let stride = if total_orgs > cap_limit { (total_orgs + cap_limit - 1u64) / cap_limit } else { 1u64 }
+
+    let particles = Vec.with_capacity<ParticleInstance>(std.num.min(total_orgs, cap_limit))
+    let ro = world.organisms.view_of()
+    let living_count: u64 = 0u64
+    let culled_count: u64 = 0u64
+
+    for i in 0u64..total_orgs {
+        let e = ro.energy[i]
+        if e > 0.0f32 {
+            living_count += 1u64
+        }
+
+        if vp.cull_dead && e <= 0.0f32 {
+            culled_count += 1u64
+            continue
+        }
+
+        if stride > 1u64 && (i % stride) != 0u64 {
+            culled_count += 1u64
+            continue
+        }
+
+        let px = ro.x[i] * vp.cell_w_px
+        let py = ro.y[i] * vp.cell_h_px
+
+        if px < 0.0f32 || px > vp.width_px || py < 0.0f32 || py > vp.height_px {
+            culled_count += 1u64
+            continue
+        }
+
+        let radius = 1.5f32 + (e.clamp(0.0f32, 2.0f32) * 1.25f32)
+        particles.push(ParticleInstance {
+            x_px: px,
+            y_px: py,
+            radius_px: radius,
+            color: energy_to_rgba(e),
+        })
+    }
+
+    let (cur_c, cur_r) = term_cursor_pos(term)
+    let mode_badge = if paused { "PAUSED" } else { "LIVE" }
+    let hud_text = "[$mode_badge] $title | tick ${world.tick}/$max_tick | living $living_count/$total_orgs"
+
+    TerrariumSceneFrame {
+        timeline_title: title.clone(),
+        tick: world.tick,
+        max_tick,
+        living_count,
+        culled_count,
+        cursor_col: cur_c,
+        cursor_row: cur_r,
+        hud_text,
+        glyphs,
+        particles,
+    }
+}
