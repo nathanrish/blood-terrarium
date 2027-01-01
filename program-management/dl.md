@@ -395,7 +395,7 @@ Implement the framing codec for `0x01 Handshake` (TimelineMeta + zstd Keyframe),
 Implement the host broadcaster and client mirror state machine handling live delta ingestion, `0x03 Parity Heartbeat` verification every 120 ticks, and automatic `0x04 Resync Request` recovery.
 
 #### Story `S4.2.1`: `DeltaStream` Service & Multi-Client Broadcaster Hub
-- **Status:** `[ ] Pending`
+- **Status:** `[x] Done`
 - **Description:** Define the `DeltaStream` capability interface and `BroadcasterHub` managing subscriber registration, initial `0x01 Handshake` catch-up dispatch, per-tick `0x02 Live Delta` fan-out, periodic `0x03 Parity Heartbeat` emission every 120 ticks, and `http` WebSocket transport wiring.
 - **Target Files:** `repo/net_mirror.blood`, `repo/net_mirror_tests.blood`
 - **Unit Test Specification (`repo/net_mirror_tests.blood`):**
@@ -404,9 +404,9 @@ Implement the host broadcaster and client mirror state machine handling live del
   - Multi-client fan-out synchronizes clients joining at arbitrary ticks (`0`, mid-interval, post-keyframe) with zero dropped state transitions.
   - Disconnecting one subscriber never blocks or faults the host loop or sibling subscribers.
 - **Acceptance Criteria:**
-  - [ ] Tested deterministically using `std.tasks.Tasks.Deterministic` and in-memory channels/streams.
-  - [ ] Emits `0x03 Parity Heartbeat` automatically on every `KEYFRAME_INTERVAL` (`120` ticks).
-  - [ ] `blood check`, `blood lint`, and `blood test` pass with exit code `0`.
+  - [x] Tested deterministically using `std.tasks.Tasks.Deterministic` and in-memory channels/streams.
+  - [x] Emits `0x03 Parity Heartbeat` automatically on every `KEYFRAME_INTERVAL` (`120` ticks).
+  - [x] `blood check`, `blood lint`, and `blood test` pass with exit code `0`.
 
 #### Story `S4.2.2`: Client Mirror Follower, Parity Verifier & Automatic Resync Recovery
 - **Status:** `[ ] Pending`

@@ -50,7 +50,7 @@ pub fn effects_self_check() -> bool {
 }
 
 pub fn mux_self_check() -> bool {
-    provide { std.sys.MemFs, PtyIo.Null } {
+    provide { std.sys.MemFs, PtyIo.Null, DeltaStream.Null } {
         let res: Option<bool> = try {
             let store = open_timeline_store("mux_boot.db")?
             let session = new_mux_session(move store, "main", 7u64, 4u64, 80u32, 24u32)?
@@ -79,6 +79,10 @@ pub fn mux_self_check() -> bool {
             dispatch_scrubber_msg(mut scrub, mut session, 0u64, .ForkConfirmed("mux-fork"))?
             dispatch_scrubber_msg(mut scrub, mut session, 0u64, .ResumeClicked)?
             let branch = scrub.active_timeline_id
+            let hub = new_broadcaster_hub()
+            let cid = subscribe_mirror_client(mut hub, mut session, 0u64, DEFAULT_SUBSCRIBER_RING_CAP)?
+            broadcast_session_tick(mut hub, mut session)?
+            unsubscribe_mirror_client(mut hub, cid)
             let burst = plan_catchup_burst(mut session, 0u64)?
             let ring = new_subscriber_ring(DEFAULT_SUBSCRIBER_RING_CAP)
             for b_i in 0u64..burst.len() {

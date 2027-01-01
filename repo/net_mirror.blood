@@ -1,0 +1,277 @@
+namespace terrarium
+
+priv struct ClientOutbox {
+    priv client_id: u32
+    priv dropped: bool
+    priv packets: Vec<Vec<u8>>
+}
+
+priv struct HostInboxPacket {
+    priv client_id: u32
+    priv raw: Vec<u8>
+}
+
+priv struct InMemoryDeltaBus {
+    priv clients: Vec<ClientOutbox>
+    priv host_inbox: Vec<HostInboxPacket>
+}
+
+priv fn new_in_memory_delta_bus() -> InMemoryDeltaBus {
+    InMemoryDeltaBus {
+        clients: [],
+        host_inbox: [],
+    }
+}
+
+/// Capability service abstracting binary WebSocket frame transport between the native host and Wasm mirrors.
+pub service DeltaStream {
+    fn send_to_client(client_id: u32, raw_frame: [u8]) -> bool;
+    fn recv_for_client(client_id: u32) -> Vec<Vec<u8>>;
+    fn send_to_host(client_id: u32, raw_frame: [u8]);
+    fn drain_host_inbox() -> Vec<(u32, Vec<u8>)>;
+}
+
+/// Test fault-injection control service paired with `DeltaStream.Memory`.
+pub service DeltaStreamControl {
+    fn disconnect_client_transport(client_id: u32);
+}
+
+pub layer DeltaStream.Null: DeltaStream {
+    fn send_to_client(client_id: u32, raw_frame: [u8]) -> bool {
+        let _ = client_id
+        let _ = raw_frame
+        true
+    }
+
+    fn recv_for_client(client_id: u32) -> Vec<Vec<u8>> {
+        let _ = client_id
+        []
+    }
+
+    fn send_to_host(client_id: u32, raw_frame: [u8]) {
+        let _ = client_id
+        let _ = raw_frame
+    }
+
+    fn drain_host_inbox() -> Vec<(u32, Vec<u8>)> {
+        []
+    }
+}
+
+pub layer DeltaStream.Memory: DeltaStream, DeltaStreamControl {
+    let bus: Shared<Mutex<InMemoryDeltaBus>> = Shared.new_mutex(new_in_memory_delta_bus())
+
+    fn send_to_client(client_id: u32, raw_frame: [u8]) -> bool {
+        bus.with_mutex { mut b =>
+            for idx in 0u64..b.clients.len() {
+                if b.clients[idx].client_id == client_id {
+                    if b.clients[idx].dropped {
+                        return false
+                    }
+                    b.clients[idx].packets.push(raw_frame.to_vec())
+                    return true
+                }
+            }
+            b.clients.push(ClientOutbox {
+                client_id,
+                dropped: false,
+                packets: [raw_frame.to_vec()].to_vec(),
+            })
+            true
+        }
+    }
+
+    fn recv_for_client(client_id: u32) -> Vec<Vec<u8>> {
+        bus.with_mutex { mut b =>
+            for idx in 0u64..b.clients.len() {
+                if b.clients[idx].client_id == client_id {
+                    let out = Vec.with_capacity<Vec<u8>>(b.clients[idx].packets.len())
+                    for p_i in 0u64..b.clients[idx].packets.len() {
+                        out.push(b.clients[idx].packets[p_i].clone())
+                    }
+                    b.clients[idx].packets.clear()
+                    return out
+                }
+            }
+            []
+        }
+    }
+
+    fn send_to_host(client_id: u32, raw_frame: [u8]) {
+        bus.with_mutex { mut b =>
+            b.host_inbox.push(HostInboxPacket {
+                client_id,
+                raw: raw_frame.to_vec(),
+            })
+        }
+    }
+
+    fn drain_host_inbox() -> Vec<(u32, Vec<u8>)> {
+        bus.with_mutex { mut b =>
+            let out = Vec.with_capacity<(u32, Vec<u8>)>(b.host_inbox.len())
+            for i in 0u64..b.host_inbox.len() {
+                out.push((b.host_inbox[i].client_id, b.host_inbox[i].raw.clone()))
+            }
+            b.host_inbox.clear()
+            out
+        }
+    }
+
+    fn disconnect_client_transport(client_id: u32) {
+        bus.with_mutex { mut b =>
+            for idx in 0u64..b.clients.len() {
+                if b.clients[idx].client_id == client_id {
+                    b.clients[idx].dropped = true
+                    b.clients[idx].packets.clear()
+                    return
+                }
+            }
+            b.clients.push(ClientOutbox {
+                client_id,
+                dropped: true,
+                packets: [],
+            })
+        }
+    }
+}
+
+pub struct BroadcasterSubscriber {
+    pub client_id: u32
+    pub pane_idx: u64
+    pub active: bool
+    pub queue: SubscriberRingQueue
+}
+
+/// Multi-subscriber WebSocket delta fan-out hub emitting `0x01` catch-up bursts, `0x02` live deltas, and 120-tick `0x03` parity heartbeats.
+pub struct BroadcasterHub {
+    pub next_client_id: u32
+    pub subscribers: Vec<BroadcasterSubscriber>
+}
+
+pub fn new_broadcaster_hub() -> BroadcasterHub {
+    BroadcasterHub {
+        next_client_id: 1u32,
+        subscribers: [],
+    }
+}
+
+priv fn flush_subscriber_queue(mut sub: BroadcasterSubscriber) needs { DeltaStream } {
+    if !sub.active {
+        return
+    }
+    let pending = drain_subscriber_frames(mut sub.queue)
+    for i in 0u64..pending.len() {
+        let delivered = DeltaStream.send_to_client(sub.client_id, pending[i])
+        if !delivered {
+            sub.active = false
+            return
+        }
+    }
+}
+
+/// Registers a new Wasm mirror subscriber for `pane_idx` and immediately dispatches its initial catch-up burst.
+pub fn subscribe_mirror_client(
+    mut hub: BroadcasterHub,
+    mut session: MuxSession,
+    pane_idx: u64,
+    ring_cap: u64,
+) -> u32 needs { std.sys.Fs, DeltaStream } fails { MuxError } {
+    if pane_idx >= session.panes.len() {
+        fail .InvalidPane
+    }
+    let cid = hub.next_client_id
+    hub.next_client_id += 1u32
+
+    let burst = plan_catchup_burst(mut session, pane_idx)?
+    let sub = BroadcasterSubscriber {
+        client_id: cid,
+        pane_idx,
+        active: true,
+        queue: new_subscriber_ring(std.num.max(ring_cap, burst.len() + 4u64)),
+    }
+
+    for i in 0u64..burst.len() {
+        push_subscriber_frame(mut sub.queue, burst[i].clone())
+    }
+    flush_subscriber_queue(mut sub)
+    hub.subscribers.push(move sub)
+    cid
+}
+
+pub fn unsubscribe_mirror_client(mut hub: BroadcasterHub, client_id: u32) {
+    for i in 0u64..hub.subscribers.len() {
+        if hub.subscribers[i].client_id == client_id {
+            hub.subscribers[i].active = false
+            hub.subscribers[i].queue.frames.clear()
+        }
+    }
+}
+
+/// Broadcasts the latest tick's `0x02 LiveDelta` (plus periodic 120-tick `0x03 ParityHeartbeat`) to all active subscribers,
+/// and fulfills any `0x04 ResyncRequest` messages arrived in the host inbox.
+pub fn broadcast_session_tick(
+    mut hub: BroadcasterHub,
+    mut session: MuxSession,
+) needs { std.sys.Fs, DeltaStream } fails { MuxError } {
+    // 1. Check host inbox for incoming 0x04 ResyncRequest frames from drifted/recovering clients
+    let inbox = DeltaStream.drain_host_inbox()
+    for m_i in 0u64..inbox.len() {
+        let (cid, raw) = inbox[m_i]
+        let parsed = try decode_wire_frame(raw)
+        if parsed is .Ok(.ResyncRequest(_)) {
+            for s_i in 0u64..hub.subscribers.len() {
+                if hub.subscribers[s_i].client_id == cid && hub.subscribers[s_i].active {
+                    hub.subscribers[s_i].queue.needs_resync = true
+                }
+            }
+        }
+    }
+
+    // 2. Fan out live deltas (or full resync bursts) per active subscriber
+    for s_i in 0u64..hub.subscribers.len() {
+        if !hub.subscribers[s_i].active {
+            continue
+        }
+
+        let p_idx = hub.subscribers[s_i].pane_idx
+        if p_idx >= session.panes.len() {
+            hub.subscribers[s_i].active = false
+            continue
+        }
+
+        if hub.subscribers[s_i].queue.needs_resync {
+            hub.subscribers[s_i].queue.frames.clear()
+            hub.subscribers[s_i].queue.needs_resync = false
+            let burst = plan_catchup_burst(mut session, p_idx)?
+            for b_i in 0u64..burst.len() {
+                let ok = DeltaStream.send_to_client(hub.subscribers[s_i].client_id, burst[b_i])
+                if !ok {
+                    hub.subscribers[s_i].active = false
+                    break
+                }
+            }
+            continue
+        }
+
+        if session.panes[p_idx].paused {
+            continue
+        }
+
+        let now_tick = session.panes[p_idx].world.tick
+        let delta_raw = encode_wire_frame(.LiveDelta(LiveDeltaMsg {
+            tick: now_tick,
+            events: session.panes[p_idx].last_tick_deltas.clone(),
+        }))
+        push_subscriber_frame(mut hub.subscribers[s_i].queue, move delta_raw)
+
+        if (now_tick % KEYFRAME_INTERVAL) == 0u64 {
+            let hb_raw = encode_wire_frame(.ParityHeartbeat(ParityHeartbeatMsg {
+                tick: now_tick,
+                state_hash: world_state_hash(session.panes[p_idx].world),
+            }))
+            push_subscriber_frame(mut hub.subscribers[s_i].queue, move hb_raw)
+        }
+
+        flush_subscriber_queue(mut hub.subscribers[s_i])
+    }
+}

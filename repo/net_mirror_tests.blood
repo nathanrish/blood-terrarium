@@ -1,0 +1,110 @@
+namespace terrarium
+
+priv struct SimReplica {
+    priv client_id: u32
+    priv term: TermPane
+    priv world: World
+    priv tape: std.Tape
+    priv heartbeats_ok: u64
+}
+
+priv fn new_sim_replica(client_id: u32) -> SimReplica {
+    let tape = std.tape.fresh(0u64)
+    let world = init_world(1u64, 4u32, 4u32, mut tape)
+    let term = new_term_pane(4u32, 4u32)
+    SimReplica {
+        client_id,
+        term,
+        world,
+        tape,
+        heartbeats_ok: 0u64,
+    }
+}
+
+priv fn drain_into_sim_replica(mut rep: SimReplica) needs { DeltaStream } fails { StoreError, ProtocolError } {
+    let pkts = DeltaStream.recv_for_client(rep.client_id)
+    for i in 0u64..pkts.len() {
+        let frame = decode_wire_frame(pkts[i])?
+        let check = apply_wire_frame_to_replica(mut rep.term, mut rep.world, mut rep.tape, frame)?
+        if check is .Some(ok) {
+            assert ok
+            rep.heartbeats_ok += 1u64
+        }
+    }
+}
+
+test "BroadcasterHub fans out live deltas and 120-tick parity heartbeats to multiple subscribers" {
+    provide { std.sys.MemFs, PtyIo.Scripted, DeltaStream.Memory, std.tasks.Tasks.Deterministic } {
+        let store = open_timeline_store("broadcaster_hub.db")?
+        let session = new_mux_session(move store, "hub-host", 4200u64, 20u64, 80u32, 24u32)?
+        defer close_mux_session(move session)
+
+        let hub = new_broadcaster_hub()
+
+        // Client 1 joins at tick 0; also add a transient Client X that disconnects mid-stream
+        let c1_id = subscribe_mirror_client(mut hub, mut session, 0u64, DEFAULT_SUBSCRIBER_RING_CAP)?
+        let cx_id = subscribe_mirror_client(mut hub, mut session, 0u64, DEFAULT_SUBSCRIBER_RING_CAP)?
+        let r1 = new_sim_replica(c1_id)
+        drain_into_sim_replica(mut r1)?
+
+        let c2_id: u32 = 0u32
+        let r2 = new_sim_replica(0u32)
+        let c3_id: u32 = 0u32
+        let r3 = new_sim_replica(0u32)
+
+        PtyScriptControl.schedule_output(0u32, 30u64, std.bytes.of_str("compile start\r\n"))
+        PtyScriptControl.schedule_output(0u32, 160u64, std.bytes.of_str("\x1b[32mcompile done\x1b[0m\r\n"))
+
+        for tick in 1u64..=360u64 {
+            PtyScriptControl.set_script_tick(tick)
+            if tick == 45u64 {
+                // Fault-inject disconnect on cx_id; must never block host or sibling clients
+                DeltaStreamControl.disconnect_client_transport(cx_id)
+            }
+            if tick == 100u64 {
+                queue_pane_heat_inject(mut session, 0u64, 20u32, 8u32, 2.0f32)?
+            }
+
+            step_mux_session_tick(mut session)?
+            broadcast_session_tick(mut hub, mut session)?
+
+            drain_into_sim_replica(mut r1)?
+
+            // Client 2 joins mid-interval at tick 75
+            if tick == 75u64 {
+                c2_id = subscribe_mirror_client(mut hub, mut session, 0u64, DEFAULT_SUBSCRIBER_RING_CAP)?
+                r2 = new_sim_replica(c2_id)
+                drain_into_sim_replica(mut r2)?
+            } else if tick > 75u64 {
+                drain_into_sim_replica(mut r2)?
+            }
+
+            // Client 3 joins post-keyframe at tick 190
+            if tick == 190u64 {
+                c3_id = subscribe_mirror_client(mut hub, mut session, 0u64, DEFAULT_SUBSCRIBER_RING_CAP)?
+                r3 = new_sim_replica(c3_id)
+                drain_into_sim_replica(mut r3)?
+            } else if tick > 190u64 {
+                drain_into_sim_replica(mut r3)?
+            }
+        }
+
+        let host_hash = world_state_hash(session.panes[0u64].world)
+        let host_line1 = term_row_text(session.panes[0u64].term, 1u32)
+
+        assert r1.world.tick == 360u64 && world_state_hash(r1.world) == host_hash
+        assert r2.world.tick == 360u64 && world_state_hash(r2.world) == host_hash
+        assert r3.world.tick == 360u64 && world_state_hash(r3.world) == host_hash
+
+        assert term_row_text(r1.term, 1u32) == host_line1
+        assert term_row_text(r2.term, 1u32) == host_line1
+        assert term_row_text(r3.term, 1u32) == host_line1
+
+        // Client 1 saw initial handshake HB + 3 periodic 120-tick HBs (120, 240, 360) = 4
+        assert r1.heartbeats_ok == 4u64
+        assert r2.heartbeats_ok == 4u64 // catchup HB at 75 + 120, 240, 360
+        assert r3.heartbeats_ok == 3u64 // catchup HB at 190 + 240, 360
+
+        unsubscribe_mirror_client(mut hub, c3_id)
+    }
+}
