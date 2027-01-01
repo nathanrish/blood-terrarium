@@ -1,0 +1,270 @@
+namespace terrarium
+
+pub const DEFAULT_BROWSER_HISTORY_CAP: u64 = 4_800u64
+
+pub struct CachedBrowserKeyframe {
+    pub tick: u64
+    pub state_hash: [u8; 32]
+    pub tape_state: Vec<u8>
+    pub world_blob_zstd: Vec<u8>
+    pub vt_blob_zstd: Vec<u8>
+}
+
+/// Pure `wasm32`-compatible browser mirror controller supporting Live Follow and Detached Local Scrubbing
+/// with zero OS filesystem or PTY dependencies.
+pub struct MirrorViewer {
+    pub live_client: MirrorClient
+    pub detached: bool
+    pub scrub_term: TermPane
+    pub scrub_world: World
+    pub scrub_tape: std.Tape
+    pub max_history_ticks: u64
+    pub min_cached_tick: u64
+    pub cached_keyframes: Vec<CachedBrowserKeyframe>
+    pub cached_deltas: Vec<LiveDeltaMsg>
+}
+
+pub fn new_mirror_viewer(client_id: u32, max_history_ticks: u64) -> MirrorViewer {
+    let tape = std.tape.fresh(0u64)
+    let world = init_world(1u64, 4u32, 4u32, mut tape)
+    let term = new_term_pane(4u32, 4u32)
+    let cap = if max_history_ticks < KEYFRAME_INTERVAL { KEYFRAME_INTERVAL * 2u64 } else { max_history_ticks }
+
+    MirrorViewer {
+        live_client: new_mirror_client(client_id),
+        detached: false,
+        scrub_term: term,
+        scrub_world: world,
+        scrub_tape: tape,
+        max_history_ticks: cap,
+        min_cached_tick: 0u64,
+        cached_keyframes: [],
+        cached_deltas: [],
+    }
+}
+
+priv fn record_browser_keyframe(
+    mut viewer: MirrorViewer,
+    tick: u64,
+    state_hash: [u8; 32],
+    move tape_state: Vec<u8>,
+    move world_blob_zstd: Vec<u8>,
+    move vt_blob_zstd: Vec<u8>,
+) {
+    // Avoid duplicate keyframe entries for the same tick
+    for i in 0u64..viewer.cached_keyframes.len() {
+        if viewer.cached_keyframes[i].tick == tick {
+            viewer.cached_keyframes[i] = CachedBrowserKeyframe {
+                tick,
+                state_hash,
+                tape_state,
+                world_blob_zstd,
+                vt_blob_zstd,
+            }
+            return
+        }
+    }
+    viewer.cached_keyframes.push(CachedBrowserKeyframe {
+        tick,
+        state_hash,
+        tape_state,
+        world_blob_zstd,
+        vt_blob_zstd,
+    })
+
+    // Prune history older than (live_tick - max_history_ticks) while keeping at least 1 anchor keyframe
+    if tick > viewer.max_history_ticks {
+        let cutoff = tick - viewer.max_history_ticks
+        let kept_kf: Vec<CachedBrowserKeyframe> = []
+        for i in 0u64..viewer.cached_keyframes.len() {
+            if viewer.cached_keyframes[i].tick >= cutoff || (i + 1u64) == viewer.cached_keyframes.len() {
+                kept_kf.push(CachedBrowserKeyframe {
+                    tick: viewer.cached_keyframes[i].tick,
+                    state_hash: viewer.cached_keyframes[i].state_hash,
+                    tape_state: viewer.cached_keyframes[i].tape_state.clone(),
+                    world_blob_zstd: viewer.cached_keyframes[i].world_blob_zstd.clone(),
+                    vt_blob_zstd: viewer.cached_keyframes[i].vt_blob_zstd.clone(),
+                })
+            }
+        }
+        if !kept_kf.is_empty() {
+            let floor_tick = kept_kf[0u64].tick
+            viewer.min_cached_tick = floor_tick
+            viewer.cached_keyframes = move kept_kf
+
+            let kept_deltas: Vec<LiveDeltaMsg> = []
+            for d_i in 0u64..viewer.cached_deltas.len() {
+                if viewer.cached_deltas[d_i].tick > floor_tick {
+                    kept_deltas.push(viewer.cached_deltas[d_i].clone())
+                }
+            }
+            viewer.cached_deltas = move kept_deltas
+        }
+    }
+}
+
+/// Ingests one `TRW1` wire frame into `viewer.live_client` (even while `viewer.detached == true`)
+/// and indexes keyframes + deltas into the browser's in-memory local scrub ring.
+pub fn ingest_mirror_viewer_frame(
+    mut viewer: MirrorViewer,
+    raw_frame: [u8],
+) needs { DeltaStream } fails { MuxError } {
+    let pre_tick = viewer.live_client.world.tick
+    let parsed_copy = try decode_wire_frame(raw_frame)
+
+    ingest_mirror_client_frame(mut viewer.live_client, raw_frame)?
+
+    if parsed_copy is .Ok(frame) {
+        match frame {
+            .Handshake(hs) => {
+                if viewer.cached_keyframes.is_empty() {
+                    viewer.min_cached_tick = hs.keyframe_tick
+                }
+                record_browser_keyframe(
+                    mut viewer,
+                    hs.keyframe_tick,
+                    hs.state_hash,
+                    move hs.tape_state,
+                    move hs.world_blob_zstd,
+                    move hs.vt_blob_zstd,
+                )
+            }
+            .LiveDelta(ld) => {
+                // Only cache delta if live_client accepted and stepped this tick cleanly
+                if viewer.live_client.world.tick == ld.tick && ld.tick > pre_tick {
+                    viewer.cached_deltas.push(ld)
+                    if (viewer.live_client.world.tick % KEYFRAME_INTERVAL) == 0u64 {
+                        let vt_zstd = encode_term_pane_zstd(viewer.live_client.term)
+                        let kf = pack_world_keyframe_zstd(
+                            viewer.live_client.world,
+                            viewer.live_client.tape,
+                            [],
+                        )
+                        record_browser_keyframe(
+                            mut viewer,
+                            viewer.live_client.world.tick,
+                            kf.state_hash,
+                            move kf.tape_state,
+                            move kf.world_blob_zstd,
+                            move vt_zstd,
+                        )
+                    }
+                }
+            }
+            .ParityHeartbeat(_) | .ResyncRequest(_) => {}
+        }
+    }
+}
+
+/// Polls all arrived WebSocket frames into `viewer` without disturbing detached local scrub state.
+pub fn poll_mirror_viewer(mut viewer: MirrorViewer) -> u64 needs { DeltaStream } fails { MuxError } {
+    let packets = DeltaStream.recv_for_client(viewer.live_client.client_id)
+    let count = packets.len()
+    for i in 0u64..count {
+        ingest_mirror_viewer_frame(mut viewer, packets[i])?
+    }
+    count
+}
+
+/// Detaches `viewer` from Live Follow and seeks locally in `< 10ms` to `target_tick` from browser RAM history.
+/// While detached, `poll_mirror_viewer` continues buffering and advancing `viewer.live_client` in the background!
+pub fn scrub_mirror_viewer_local(
+    mut viewer: MirrorViewer,
+    target_tick: u64,
+) -> u64 fails { StoreError } {
+    if viewer.cached_keyframes.is_empty() {
+        fail .NotFound
+    }
+    if target_tick < viewer.min_cached_tick || target_tick > viewer.live_client.world.tick {
+        fail .SeekOutOfRange
+    }
+
+    // Find highest cached keyframe with tick <= target_tick
+    let chosen_idx: Option<u64> = .None
+    for i in 0u64..viewer.cached_keyframes.len() {
+        let kt = viewer.cached_keyframes[i].tick
+        if kt <= target_tick {
+            if chosen_idx is .Some(prev_i) {
+                if kt >= viewer.cached_keyframes[prev_i].tick {
+                    chosen_idx = .Some(i)
+                }
+            } else {
+                chosen_idx = .Some(i)
+            }
+        }
+    }
+
+    let .Some(kf_i) = chosen_idx else { fail .NotFound }
+    let kf_tick = viewer.cached_keyframes[kf_i].tick
+
+    let (restored_w, restored_tape) = unpack_world_keyframe_zstd(
+        viewer.cached_keyframes[kf_i].state_hash,
+        viewer.cached_keyframes[kf_i].tape_state,
+        viewer.cached_keyframes[kf_i].world_blob_zstd,
+        MAX_SNAPSHOT_UNCOMPRESSED_BYTES,
+    ) catch {
+        se => fail .Snapshot(se)
+    }
+
+    let restored_term = decode_term_pane_zstd(viewer.cached_keyframes[kf_i].vt_blob_zstd) catch {
+        se => fail .Snapshot(se)
+    }
+
+    for step_t in (kf_tick + 1u64)..=target_tick {
+        for d_i in 0u64..viewer.cached_deltas.len() {
+            if viewer.cached_deltas[d_i].tick == step_t {
+                for e_i in 0u64..viewer.cached_deltas[d_i].events.len() {
+                    apply_mux_pane_delta(
+                        mut restored_term,
+                        mut restored_w,
+                        viewer.cached_deltas[d_i].events[e_i],
+                    )?
+                }
+                break
+            }
+        }
+        step_world_tick(mut restored_w, mut restored_tape)
+    }
+
+    viewer.scrub_term = move restored_term
+    viewer.scrub_world = move restored_w
+    viewer.scrub_tape = move restored_tape
+    viewer.detached = true
+
+    target_tick - kf_tick
+}
+
+/// Re-attaches `viewer` back to the live host head (`viewer.live_client`), which stayed synced in the background.
+pub fn jump_mirror_viewer_to_live(mut viewer: MirrorViewer) {
+    viewer.detached = false
+}
+
+pub fn mirror_viewer_displayed_tick(viewer: MirrorViewer) -> u64 {
+    if viewer.detached {
+        viewer.scrub_world.tick
+    } else {
+        viewer.live_client.world.tick
+    }
+}
+
+pub fn mirror_viewer_displayed_hash(viewer: MirrorViewer) -> [u8; 32] {
+    if viewer.detached {
+        world_state_hash(viewer.scrub_world)
+    } else {
+        world_state_hash(viewer.live_client.world)
+    }
+}
+
+/// Builds the zero-copy GPU `TerrariumSceneFrame` for the browser Wasm canvas (`ui.web` / WebGL2).
+pub fn render_mirror_viewer_scene(
+    viewer: MirrorViewer,
+    title: str,
+    vp: SceneViewport,
+) -> TerrariumSceneFrame {
+    let head = viewer.live_client.world.tick
+    if viewer.detached {
+        build_terrarium_scene(title, viewer.scrub_term, viewer.scrub_world, head, true, vp)
+    } else {
+        build_terrarium_scene(title, viewer.live_client.term, viewer.live_client.world, head, false, vp)
+    }
+}

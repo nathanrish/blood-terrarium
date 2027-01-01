@@ -1,0 +1,73 @@
+namespace terrarium
+
+test "MirrorViewer detaches for local browser scrubbing while buffering live stream and snaps back to live" {
+    provide { std.sys.MemFs, PtyIo.Scripted, DeltaStream.Memory } {
+        let store = open_timeline_store("web_viewer.db")?
+        let session = new_mux_session(move store, "live-prod", 31337u64, 24u64, 80u32, 24u32)?
+        defer close_mux_session(move session)
+
+        let hub = new_broadcaster_hub()
+        let cid = subscribe_mirror_client(mut hub, mut session, 0u64, DEFAULT_SUBSCRIBER_RING_CAP)?
+        let viewer = new_mirror_viewer(cid, DEFAULT_BROWSER_HISTORY_CAP)
+        let _ = poll_mirror_viewer(mut viewer)?
+
+        PtyScriptControl.schedule_output(0u32, 40u64, std.bytes.of_str("line-at-40\r\n"))
+        PtyScriptControl.schedule_output(0u32, 250u64, std.bytes.of_str("line-at-250\r\n"))
+
+        let hash_at_85 = [0u8; 32]
+
+        // 1. Stream ticks 1..=200 in Live Follow mode
+        for tick in 1u64..=200u64 {
+            PtyScriptControl.set_script_tick(tick)
+            step_mux_session_tick(mut session)?
+            broadcast_session_tick(mut hub, mut session)?
+            let _ = poll_mirror_viewer(mut viewer)?
+
+            if tick == 85u64 {
+                hash_at_85 = world_state_hash(session.panes[0u64].world)
+            }
+        }
+
+        assert !viewer.detached
+        assert mirror_viewer_displayed_tick(viewer) == 200u64
+        assert mirror_viewer_displayed_hash(viewer) == world_state_hash(session.panes[0u64].world)
+
+        // 2. At tick 200, browser observer detaches and scrubs locally back to tick 85!
+        let replayed_local = scrub_mirror_viewer_local(mut viewer, 85u64)?
+        assert replayed_local == 85u64
+        assert viewer.detached
+        assert mirror_viewer_displayed_tick(viewer) == 85u64
+        assert mirror_viewer_displayed_hash(viewer) == hash_at_85
+
+        let vp = default_scene_viewport(80u32, 24u32)
+        let paused_scene = render_mirror_viewer_scene(viewer, "browser-view", vp)
+        assert paused_scene.hud_text.contains("[PAUSED] browser-view | tick 85/200")
+
+        // 3. While viewer stays detached at tick 85, host continues streaming ticks 201..=400 in background!
+        for tick in 201u64..=400u64 {
+            PtyScriptControl.set_script_tick(tick)
+            step_mux_session_tick(mut session)?
+            broadcast_session_tick(mut hub, mut session)?
+            let _ = poll_mirror_viewer(mut viewer)?
+        }
+
+        // Displayed view is STILL frozen cleanly at tick 85, while background live_client reached tick 400!
+        assert viewer.detached
+        assert mirror_viewer_displayed_tick(viewer) == 85u64
+        assert mirror_viewer_displayed_hash(viewer) == hash_at_85
+        assert viewer.live_client.world.tick == 400u64
+
+        // Browser observer can also scrub locally forward to tick 310 (which arrived while detached!)
+        let _ = scrub_mirror_viewer_local(mut viewer, 310u64)?
+        assert mirror_viewer_displayed_tick(viewer) == 310u64
+
+        // 4. Click "Jump to Live" -> immediately snaps to live tick 400 matching host Blake3 hash!
+        jump_mirror_viewer_to_live(mut viewer)
+        assert !viewer.detached
+        assert mirror_viewer_displayed_tick(viewer) == 400u64
+        assert mirror_viewer_displayed_hash(viewer) == world_state_hash(session.panes[0u64].world)
+        assert term_row_text(viewer.live_client.term, 1u32) == term_row_text(session.panes[0u64].term, 1u32)
+
+        assert wasm_mirror_boot_smoke()
+    }
+}

@@ -82,9 +82,12 @@ pub fn mux_self_check() -> bool {
             let hub = new_broadcaster_hub()
             let cid = subscribe_mirror_client(mut hub, mut session, 0u64, DEFAULT_SUBSCRIBER_RING_CAP)?
             let mclient = new_mirror_client(cid)
+            let viewer = new_mirror_viewer(cid, DEFAULT_BROWSER_HISTORY_CAP)
             broadcast_session_tick(mut hub, mut session)?
             let _ = poll_mirror_client(mut mclient)?
+            let _ = poll_mirror_viewer(mut viewer)?
             unsubscribe_mirror_client(mut hub, cid)
+            let wasm_ok = wasm_mirror_boot_smoke()
             let burst = plan_catchup_burst(mut session, 0u64)?
             let ring = new_subscriber_ring(DEFAULT_SUBSCRIBER_RING_CAP)
             for b_i in 0u64..burst.len() {
@@ -102,7 +105,7 @@ pub fn mux_self_check() -> bool {
                     wire_ok = false
                 }
             }
-            branch != tl0 && lum > 0u32 && !scene.hud_text.is_empty() && wire_ok && rep_world.tick == session.panes[0u64].world.tick
+            branch != tl0 && lum > 0u32 && !scene.hud_text.is_empty() && wire_ok && wasm_ok && rep_world.tick == session.panes[0u64].world.tick
         }
         res ?? false
     }

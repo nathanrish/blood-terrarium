@@ -1,0 +1,55 @@
+namespace terrarium
+
+/// Freestanding `wasm32`-compatible browser entrypoint verification (`needs {}`, zero OS FFI).
+pub fn wasm_mirror_boot_smoke() -> bool {
+    provide { DeltaStream.Null } {
+        let rng = std.tape.fresh(2027u64)
+        let w = init_world(16u64, 80u32, 24u32, mut rng)
+        let term = new_term_pane(80u32, 24u32)
+        feed_term_bytes(mut term, std.bytes.of_str("wasm32 mirror online\r\n"))
+        let _ = bridge_term_to_heat(mut term, mut w)
+
+        let vt_zstd = encode_term_pane_zstd(term)
+        let kf = pack_world_keyframe_zstd(w, rng, [])
+
+        let viewer = new_mirror_viewer(1u32, DEFAULT_BROWSER_HISTORY_CAP)
+        let hs = encode_wire_frame(.Handshake(HandshakeMsg {
+            timeline_id: 1i64,
+            initial_seed: 2027u64,
+            cols: 80u32,
+            rows: 24u32,
+            keyframe_tick: 0u64,
+            organism_count: kf.organism_count,
+            state_hash: kf.state_hash,
+            tape_state: kf.tape_state,
+            world_blob_zstd: kf.world_blob_zstd,
+            vt_blob_zstd: vt_zstd,
+        }))
+        let d1 = encode_wire_frame(.LiveDelta(LiveDeltaMsg {
+            tick: 1u64,
+            events: [],
+        }))
+
+        let res: Option<bool> = try {
+            ingest_mirror_viewer_frame(mut viewer, hs)?
+            ingest_mirror_viewer_frame(mut viewer, d1)?
+            let _ = scrub_mirror_viewer_local(mut viewer, 0u64)?
+            let det_tick = mirror_viewer_displayed_tick(viewer)
+            let det_hash = mirror_viewer_displayed_hash(viewer)
+            jump_mirror_viewer_to_live(mut viewer)
+            let vp = default_scene_viewport(80u32, 24u32)
+            let scene = render_mirror_viewer_scene(viewer, "wasm-mirror", vp)
+            det_tick == 0u64 && det_hash == kf.state_hash && mirror_viewer_displayed_tick(viewer) == 1u64 && !scene.hud_text.is_empty()
+        }
+        res ?? false
+    }
+}
+
+/// Freestanding `wasm32` executable entrypoint (`blood build terrarium.wasm_main --target wasm32`).
+pub fn wasm_main() -> u8 {
+    if wasm_mirror_boot_smoke() {
+        0u8
+    } else {
+        1u8
+    }
+}

@@ -428,7 +428,7 @@ Implement the host broadcaster and client mirror state machine handling live del
 Deliver the `wasm32` client entrypoint (`ui.web`), detached local browser history scrubbing (so viewers can pause and rewind locally while live deltas continue buffering in the background), and the 2,000-tick cross-target parity gate.
 
 #### Story `S4.3.1`: `wasm_main.blood` (`ui.web`) Client & Detached Local History Scrubber
-- **Status:** `[ ] Pending`
+- **Status:** `[x] Done`
 - **Description:** Implement the `wasm32`-compatible browser client controller (`MirrorViewer`) supporting two modes: **Live Follow** (rendering incoming host ticks in real time while caching compact keyframes + deltas in an in-memory ring store) and **Detached Local Scrub** (allowing the browser observer to pause and scrub locally through cached history while background live deltas buffer cleanly until "Jump to Live" is clicked), wired to `ui.web` (`repo/wasm_main.blood`).
 - **Target Files:** `repo/ui_web.blood`, `repo/wasm_main.blood`, `repo/ui_web_tests.blood`
 - **Unit Test Specification (`repo/ui_web_tests.blood`):**
@@ -437,9 +437,9 @@ Deliver the `wasm32` client entrypoint (`ui.web`), detached local browser histor
   - Browser observers remain strictly read-only with respect to host PTY input while enjoying full local `< 10ms` scrubbing over received history.
   - Zero dropped background frames while observer is paused/scrubbing locally (up to configured ring-buffer window).
 - **Acceptance Criteria:**
-  - [ ] `ui_web.blood` and `wasm_main.blood` contain zero `ffi` or OS-only dependencies (`pty`, host filesystem), compiling cleanly for `wasm32` targets.
-  - [ ] Reuses the exact same `sim_*`, `term_vt_bridge`, and `ui_scene` modules as the native host.
-  - [ ] `blood check`, `blood lint`, and `blood test` pass with exit code `0`.
+  - [x] `ui_web.blood` and `wasm_main.blood` contain zero `ffi` or OS-only dependencies (`pty`, host filesystem), compiling cleanly for `wasm32` targets.
+  - [x] Reuses the exact same `sim_*`, `term_vt_bridge`, and `ui_scene` modules as the native host.
+  - [x] `blood check`, `blood lint`, and `blood test` pass with exit code `0`.
 
 #### Story `S4.3.2`: 2,000-Tick End-to-End Host-to-Wasm Parity Suite & Open-Source CI Workflow
 - **Status:** `[ ] Pending`
