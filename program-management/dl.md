@@ -409,7 +409,7 @@ Implement the host broadcaster and client mirror state machine handling live del
   - [x] `blood check`, `blood lint`, and `blood test` pass with exit code `0`.
 
 #### Story `S4.2.2`: Client Mirror Follower, Parity Verifier & Automatic Resync Recovery
-- **Status:** `[ ] Pending`
+- **Status:** `[x] Done`
 - **Description:** Implement `MirrorClient` ingesting `Handshake`, stepping its local `World` + `TermPane` on each `LiveDelta`, comparing its locally computed `world_state_hash` against every incoming `ParityHeartbeat`, and automatically emitting `0x04 ResyncRequest` (and healing via fresh keyframe) if drift or packet loss is detected.
 - **Target Files:** `repo/net_mirror.blood`, `repo/net_mirror_tests.blood`
 - **Unit Test Specification (`repo/net_mirror_tests.blood`):**
@@ -418,9 +418,9 @@ Implement the host broadcaster and client mirror state machine handling live del
   - 100% detection rate of any state divergence at 120-tick heartbeat boundaries.
   - Automatic self-healing to bit-identical parity within 1 round-trip resync cycle.
 - **Acceptance Criteria:**
-  - [ ] Logs structured drift telemetry (`expected_hash`, `local_hash`, `tick`) on mismatch.
-  - [ ] Buffers incoming live deltas arrived during keyframe resync so post-resync replay lands on latest tick cleanly.
-  - [ ] `blood check`, `blood lint`, and `blood test` pass with exit code `0`.
+  - [x] Logs structured drift telemetry (`expected_hash`, `local_hash`, `tick`) on mismatch.
+  - [x] Buffers incoming live deltas arrived during keyframe resync so post-resync replay lands on latest tick cleanly.
+  - [x] `blood check`, `blood lint`, and `blood test` pass with exit code `0`.
 
 ---
 

@@ -81,7 +81,9 @@ pub fn mux_self_check() -> bool {
             let branch = scrub.active_timeline_id
             let hub = new_broadcaster_hub()
             let cid = subscribe_mirror_client(mut hub, mut session, 0u64, DEFAULT_SUBSCRIBER_RING_CAP)?
+            let mclient = new_mirror_client(cid)
             broadcast_session_tick(mut hub, mut session)?
+            let _ = poll_mirror_client(mut mclient)?
             unsubscribe_mirror_client(mut hub, cid)
             let burst = plan_catchup_burst(mut session, 0u64)?
             let ring = new_subscriber_ring(DEFAULT_SUBSCRIBER_RING_CAP)

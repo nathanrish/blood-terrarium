@@ -108,3 +108,60 @@ test "BroadcasterHub fans out live deltas and 120-tick parity heartbeats to mult
         unsubscribe_mirror_client(mut hub, c3_id)
     }
 }
+
+test "MirrorClient detects artificial state corruption on ParityHeartbeat and heals via ResyncRequest" {
+    provide { std.sys.MemFs, PtyIo.Scripted, DeltaStream.Memory } {
+        let store = open_timeline_store("mirror_heal.db")?
+        let session = new_mux_session(move store, "heal-host", 7171u64, 24u64, 80u32, 24u32)?
+        defer close_mux_session(move session)
+
+        let hub = new_broadcaster_hub()
+        let cid = subscribe_mirror_client(mut hub, mut session, 0u64, DEFAULT_SUBSCRIBER_RING_CAP)?
+        let client = new_mirror_client(cid)
+        let _ = poll_mirror_client(mut client)?
+        assert client.synced && !client.awaiting_resync
+
+        PtyScriptControl.schedule_output(0u32, 60u64, std.bytes.of_str("pre-corrupt\r\n"))
+        PtyScriptControl.schedule_output(0u32, 200u64, std.bytes.of_str("during-corrupt\r\n"))
+
+        // 1. Step in lockstep to tick 120 -> heartbeat at 120 passes cleanly
+        for tick in 1u64..=120u64 {
+            PtyScriptControl.set_script_tick(tick)
+            step_mux_session_tick(mut session)?
+            broadcast_session_tick(mut hub, mut session)?
+            let _ = poll_mirror_client(mut client)?
+        }
+        assert client.drift_alerts.is_empty()
+        assert world_state_hash(client.world) == world_state_hash(session.panes[0u64].world)
+
+        // 2. Step to tick 240, deliberately corrupting 1 organism's x position on the client at tick 150!
+        for tick in 121u64..=240u64 {
+            PtyScriptControl.set_script_tick(tick)
+            step_mux_session_tick(mut session)?
+            broadcast_session_tick(mut hub, mut session)?
+            let _ = poll_mirror_client(mut client)?
+
+            if tick == 150u64 {
+                let rw = client.world.organisms.view_of_mut()
+                rw.x[0u64] = (rw.x[0u64] + 13.5f32).min(79.0f32)
+            }
+        }
+
+        // At tick 240 ParityHeartbeat fired -> client MUST have logged 1 drift alert and sent ResyncRequest!
+        assert client.drift_alerts.len() == 1u64
+        assert client.drift_alerts[0u64].tick == 240u64
+        assert client.drift_alerts[0u64].expected_hash != client.drift_alerts[0u64].local_hash
+        assert client.awaiting_resync
+        assert client.resync_count == 1u64
+
+        // 3. Tick 241: host BroadcasterHub drains ResyncRequest, sends fresh catch-up burst, and client heals!
+        PtyScriptControl.set_script_tick(241u64)
+        step_mux_session_tick(mut session)?
+        broadcast_session_tick(mut hub, mut session)?
+        let _ = poll_mirror_client(mut client)?
+
+        assert !client.awaiting_resync
+        assert client.world.tick == 241u64
+        assert world_state_hash(client.world) == world_state_hash(session.panes[0u64].world)
+    }
+}

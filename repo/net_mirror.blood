@@ -275,3 +275,143 @@ pub fn broadcast_session_tick(
         flush_subscriber_queue(mut hub.subscribers[s_i])
     }
 }
+
+@derive(Eq, Show)
+pub struct ParityDriftAlert {
+    pub tick: u64
+    pub expected_hash: [u8; 32]
+    pub local_hash: [u8; 32]
+}
+
+/// Self-healing browser/observer replica follower verifying 120-tick Blake3 heartbeats and requesting `0x04` resyncs on drift.
+pub struct MirrorClient {
+    pub client_id: u32
+    pub timeline_id: i64
+    pub synced: bool
+    pub awaiting_resync: bool
+    pub last_good_tick: u64
+    pub term: TermPane
+    pub world: World
+    pub tape: std.Tape
+    pub verified_heartbeats: u64
+    pub resync_count: u64
+    pub drift_alerts: Vec<ParityDriftAlert>
+}
+
+pub fn new_mirror_client(client_id: u32) -> MirrorClient {
+    let tape = std.tape.fresh(0u64)
+    let world = init_world(1u64, 4u32, 4u32, mut tape)
+    let term = new_term_pane(4u32, 4u32)
+    MirrorClient {
+        client_id,
+        timeline_id: 0i64,
+        synced: false,
+        awaiting_resync: false,
+        last_good_tick: 0u64,
+        term,
+        world,
+        tape,
+        verified_heartbeats: 0u64,
+        resync_count: 0u64,
+        drift_alerts: [],
+    }
+}
+
+priv fn emit_client_resync_request(mut client: MirrorClient, reason_code: u8) needs { DeltaStream } {
+    if !client.awaiting_resync {
+        client.awaiting_resync = true
+        client.resync_count += 1u64
+        let req = encode_wire_frame(.ResyncRequest(ResyncRequestMsg {
+            timeline_id: client.timeline_id,
+            last_good_tick: client.last_good_tick,
+            reason_code,
+        }))
+        DeltaStream.send_to_host(client.client_id, req)
+    }
+}
+
+/// Ingests one `TRW1` binary frame into `client`, detecting packet gaps or Blake3 parity drift and self-healing automatically.
+pub fn ingest_mirror_client_frame(
+    mut client: MirrorClient,
+    raw_frame: [u8],
+) needs { DeltaStream } fails { MuxError } {
+    let parsed = try decode_wire_frame(raw_frame)
+    let frame = match move parsed {
+        .Ok(f) => f
+        .Err(_) => {
+            emit_client_resync_request(mut client, 1u8)
+            return
+        }
+    }
+
+    match frame {
+        .Handshake(hs) => {
+            let (w, t) = unpack_world_keyframe_zstd(
+                hs.state_hash,
+                hs.tape_state,
+                hs.world_blob_zstd,
+                MAX_SNAPSHOT_UNCOMPRESSED_BYTES,
+            ) catch {
+                se => fail .Store(.Snapshot(se))
+            }
+            let p = decode_term_pane_zstd(hs.vt_blob_zstd) catch {
+                se => fail .Store(.Snapshot(se))
+            }
+            client.timeline_id = hs.timeline_id
+            client.term = move p
+            client.world = move w
+            client.tape = move t
+            client.synced = true
+            client.awaiting_resync = false
+            client.last_good_tick = hs.keyframe_tick
+        }
+        .LiveDelta(ld) => {
+            if !client.synced || client.awaiting_resync {
+                return
+            }
+            if ld.tick <= client.world.tick {
+                // Already covered by fresh resync burst; skip idempotently
+                return
+            }
+            if ld.tick > (client.world.tick + 1u64) {
+                // Packet loss / sequence gap detected -> request keyframe resync
+                emit_client_resync_request(mut client, 3u8)
+                return
+            }
+            for i in 0u64..ld.events.len() {
+                apply_mux_pane_delta(mut client.term, mut client.world, ld.events[i]) catch {
+                    se => fail .Store(se)
+                }
+            }
+            step_world_tick(mut client.world, mut client.tape)
+        }
+        .ParityHeartbeat(hb) => {
+            if !client.synced || client.awaiting_resync {
+                return
+            }
+            let local_hash = world_state_hash(client.world)
+            if client.world.tick == hb.tick && local_hash == hb.state_hash {
+                client.verified_heartbeats += 1u64
+                client.last_good_tick = hb.tick
+            } else {
+                client.drift_alerts.push(ParityDriftAlert {
+                    tick: hb.tick,
+                    expected_hash: hb.state_hash,
+                    local_hash,
+                })
+                emit_client_resync_request(mut client, 2u8)
+            }
+        }
+        .ResyncRequest(_) => {}
+    }
+}
+
+/// Polls all pending frames for `client.client_id` from `DeltaStream` and processes them in arrival order.
+pub fn poll_mirror_client(mut client: MirrorClient) -> u64 needs { DeltaStream } fails { MuxError } {
+    let packets = DeltaStream.recv_for_client(client.client_id)
+    let count = packets.len()
+    for i in 0u64..count {
+        ingest_mirror_client_frame(mut client, packets[i])?
+    }
+    count
+}
