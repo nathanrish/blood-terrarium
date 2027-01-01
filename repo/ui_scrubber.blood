@@ -1,0 +1,127 @@
+namespace terrarium
+
+@derive(Copy, Eq, Show)
+pub enum ScrubberMode {
+    Live
+    Paused
+    Scrubbing { target_tick: u64 }
+    ForkPrompt { fork_tick: u64 }
+}
+
+@derive(Eq, Show)
+pub enum ScrubberMsg {
+    PauseClicked
+    ResumeClicked
+    ScrubberDragged(u64)
+    OpenForkPrompt
+    ForkConfirmed(str)
+    HeatBrushClicked { col: u32, row: u32, delta: f32 }
+    TypingInput(Vec<u8>)
+}
+
+@derive(Copy, Eq, Show)
+pub struct ScrubberWidgetModel {
+    pub mode: ScrubberMode
+    pub current_tick: u64
+    pub max_tick: u64
+    pub slider_progress_01: f32
+    pub active_timeline_id: i64
+    pub fork_counter: u32
+}
+
+pub fn new_scrubber_state(active_timeline_id: i64) -> ScrubberWidgetModel {
+    ScrubberWidgetModel {
+        mode: .Live,
+        current_tick: 0u64,
+        max_tick: 0u64,
+        slider_progress_01: 1.0f32,
+        active_timeline_id,
+        fork_counter: 0u32,
+    }
+}
+
+pub fn sync_scrubber_from_pane(mut scrub: ScrubberWidgetModel, pane: MuxPane) {
+    scrub.current_tick = pane.world.tick
+    scrub.max_tick = pane.max_tick
+    scrub.active_timeline_id = pane.active_timeline_id
+    scrub.slider_progress_01 = if pane.max_tick == 0u64 {
+        1.0f32
+    } else {
+        (pane.world.tick.to_f32() / pane.max_tick.to_f32()).clamp(0.0f32, 1.0f32)
+    }
+}
+
+priv fn auto_fork_if_historical(
+    mut scrub: ScrubberWidgetModel,
+    mut session: MuxSession,
+    pane_idx: u64,
+) needs { std.sys.Fs } fails { MuxError } {
+    if session.panes[pane_idx].world.tick < session.panes[pane_idx].max_tick {
+        let next_num = scrub.fork_counter + 1u32
+        let branch_name = "auto-fork-$next_num"
+        let fork_at = session.panes[pane_idx].world.tick
+        let _ = fork_mux_pane_timeline(mut session, pane_idx, fork_at, branch_name)?
+        scrub.fork_counter = next_num
+        session.panes[pane_idx].title = branch_name
+        session.panes[pane_idx].paused = false
+        scrub.mode = .Live
+    }
+}
+
+/// Processes timeline scrubber, pause/resume, heat-brush, and fork UI actions against `session`.
+/// Guarantees parent timeline immutability by auto-forking whenever causal edits occur at historical ticks.
+pub fn dispatch_scrubber_msg(
+    mut scrub: ScrubberWidgetModel,
+    mut session: MuxSession,
+    pane_idx: u64,
+    msg: ScrubberMsg,
+) needs { std.sys.Fs } fails { MuxError } {
+    if pane_idx >= session.panes.len() {
+        fail .InvalidPane
+    }
+
+    match msg {
+        .PauseClicked => {
+            session.panes[pane_idx].paused = true
+            scrub.mode = .Paused
+        }
+        .ResumeClicked => {
+            if session.panes[pane_idx].world.tick < session.panes[pane_idx].max_tick {
+                let tl_id = session.panes[pane_idx].active_timeline_id
+                let head = session.panes[pane_idx].max_tick
+                let _ = seek_mux_pane(mut session, pane_idx, tl_id, head)?
+            }
+            session.panes[pane_idx].paused = false
+            scrub.mode = .Live
+        }
+        .ScrubberDragged(requested_tick) => {
+            session.panes[pane_idx].paused = true
+            let clamped = std.num.min(requested_tick, session.panes[pane_idx].max_tick)
+            let tl_id = session.panes[pane_idx].active_timeline_id
+            let _ = seek_mux_pane(mut session, pane_idx, tl_id, clamped)?
+            scrub.mode = .Scrubbing { target_tick: clamped }
+        }
+        .OpenForkPrompt => {
+            session.panes[pane_idx].paused = true
+            scrub.mode = .ForkPrompt { fork_tick: session.panes[pane_idx].world.tick }
+        }
+        .ForkConfirmed(name) => {
+            let fork_at = session.panes[pane_idx].world.tick
+            let _ = fork_mux_pane_timeline(mut session, pane_idx, fork_at, name)?
+            scrub.fork_counter += 1u32
+            session.panes[pane_idx].title = name.clone()
+            session.panes[pane_idx].paused = false
+            scrub.mode = .Live
+        }
+        .HeatBrushClicked { col, row, delta } => {
+            auto_fork_if_historical(mut scrub, mut session, pane_idx)?
+            queue_pane_heat_inject(mut session, pane_idx, col, row, delta)?
+        }
+        .TypingInput(keys) => {
+            auto_fork_if_historical(mut scrub, mut session, pane_idx)?
+            queue_pane_keys(mut session, pane_idx, keys)?
+        }
+    }
+
+    sync_scrubber_from_pane(mut scrub, session.panes[pane_idx])
+}

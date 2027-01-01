@@ -1,0 +1,68 @@
+namespace terrarium
+
+test "scrubber state machine transitions Live -> Scrubbing -> Fork -> Live cleanly" {
+    provide { std.sys.MemFs, PtyIo.Scripted } {
+        let store = open_timeline_store("scrubber_ui.db")?
+        let session = new_mux_session(move store, "root-shell", 9900u64, 20u64, 80u32, 24u32)?
+        defer close_mux_session(move session)
+
+        let root_tl = session.panes[0u64].active_timeline_id
+        let scrub = new_scrubber_state(root_tl)
+        assert scrub.mode == .Live
+
+        PtyScriptControl.schedule_output(0u32, 10u64, std.bytes.of_str("step-10\r\n"))
+        PtyScriptControl.schedule_output(0u32, 180u64, std.bytes.of_str("step-180\r\n"))
+
+        let hash_at_125 = [0u8; 32]
+        for tick in 1u64..=200u64 {
+            PtyScriptControl.set_script_tick(tick)
+            step_mux_session_tick(mut session)?
+            if tick == 125u64 {
+                hash_at_125 = world_state_hash(session.panes[0u64].world)
+            }
+        }
+        let root_hash_200 = world_state_hash(session.panes[0u64].world)
+        sync_scrubber_from_pane(mut scrub, session.panes[0u64])
+        assert scrub.current_tick == 200u64 && scrub.max_tick == 200u64
+
+        // 1. Pause & drag scrubber back to tick 125
+        dispatch_scrubber_msg(mut scrub, mut session, 0u64, .PauseClicked)?
+        assert scrub.mode == .Paused && session.panes[0u64].paused
+
+        dispatch_scrubber_msg(mut scrub, mut session, 0u64, .ScrubberDragged(125u64))?
+        assert scrub.mode == .Scrubbing { target_tick: 125u64 }
+        assert scrub.current_tick == 125u64
+        assert world_state_hash(session.panes[0u64].world) == hash_at_125
+        assert term_row_text(session.panes[0u64].term, 1u32) == "" // step-180 rewound!
+
+        // 2. Open fork prompt and confirm explicit fork "branch-alpha" at tick 125
+        dispatch_scrubber_msg(mut scrub, mut session, 0u64, .OpenForkPrompt)?
+        assert scrub.mode == .ForkPrompt { fork_tick: 125u64 }
+
+        dispatch_scrubber_msg(mut scrub, mut session, 0u64, .ForkConfirmed("branch-alpha"))?
+        let alpha_tl = scrub.active_timeline_id
+        assert alpha_tl != root_tl
+        assert scrub.mode == .Live
+        assert !session.panes[0u64].paused
+        assert session.panes[0u64].title == "branch-alpha"
+
+        // 3. Inject heat brush and step branch-alpha forward 10 ticks
+        dispatch_scrubber_msg(mut scrub, mut session, 0u64, .HeatBrushClicked { col: 40u32, row: 12u32, delta: 2.0f32 })?
+        for _ in 0u64..10u64 {
+            step_mux_session_tick(mut session)?
+        }
+        sync_scrubber_from_pane(mut scrub, session.panes[0u64])
+        assert scrub.current_tick == 135u64
+
+        // 4. Drag back to tick 130 and type input -> verifies auto-fork protects historical tick 130!
+        dispatch_scrubber_msg(mut scrub, mut session, 0u64, .ScrubberDragged(130u64))?
+        dispatch_scrubber_msg(mut scrub, mut session, 0u64, .TypingInput(std.bytes.of_str("echo hi\n")))?
+        assert scrub.active_timeline_id != alpha_tl
+        assert scrub.fork_counter == 2u32
+        assert scrub.mode == .Live
+
+        // 5. Verify original root timeline at tick 200 is still 100% untouched
+        let _ = seek_mux_pane(mut session, 0u64, root_tl, 200u64)?
+        assert world_state_hash(session.panes[0u64].world) == root_hash_200
+    }
+}

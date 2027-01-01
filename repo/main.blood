@@ -73,7 +73,12 @@ pub fn mux_self_check() -> bool {
                 vp,
             )
             let lum = rgba_luminance_sum(energy_to_rgba(1.0f32))
-            let branch = fork_mux_pane_timeline(mut session, 0u64, 1u64, "mux-fork")?
+            let scrub = new_scrubber_state(tl0)
+            dispatch_scrubber_msg(mut scrub, mut session, 0u64, .PauseClicked)?
+            dispatch_scrubber_msg(mut scrub, mut session, 0u64, .ScrubberDragged(1u64))?
+            dispatch_scrubber_msg(mut scrub, mut session, 0u64, .ForkConfirmed("mux-fork"))?
+            dispatch_scrubber_msg(mut scrub, mut session, 0u64, .ResumeClicked)?
+            let branch = scrub.active_timeline_id
             branch != tl0 && lum > 0u32 && !scene.hud_text.is_empty()
         }
         res ?? false
@@ -95,8 +100,16 @@ pub fn banner() -> str {
     "Project Terrarium v0.1.0 (Blood 0.0.27, organisms=$count, heat=$h, bite=$bite, h0=$d0, snap=$restored_ok)\n"
 }
 
-pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out(banner())?
+pub fn main() -> u8 {
+    provide { std.sys.Host, PtyIo.Live, FrameClock.Live } {
+        let now = FrameClock.now_ns()
+        let out_res = try std.sys.Stdio.write_out(banner())
+        if out_res.is_ok() && now > 0u64 {
+            0u8
+        } else {
+            1u8
+        }
+    }
 }
 
 

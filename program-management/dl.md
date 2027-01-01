@@ -13,8 +13,8 @@
 |---|---|---|---|---|---|
 | **Phase 1** | `EPIC-1` | Headless SIMD Physics & Deterministic Bytecode VM Core | 3 (`F1.1`–`F1.3`) | 6 (`S1.1.1`–`S1.3.2`) | `[x] Done` |
 | **Phase 2** | `EPIC-2` | `bsqlite` Deterministic Time-Machine & Timeline Forking | 3 (`F2.1`–`F2.3`) | 6 (`S2.1.1`–`S2.3.2`) | `[x] Done` |
-| **Phase 3** | `EPIC-3` | Native GPU Terminal Multiplexer (`vt` + `pty` + `ui`) | 3 (`F3.1`–`F3.3`) | 6 (`S3.1.1`–`S3.3.2`) | `[~] In Progress` |
-| **Phase 4** | `EPIC-4` | Live WebAssembly Browser Mirror & Delta Streaming (`wasm32`) | 3 (`F4.1`–`F4.3`) | 6 (`S4.1.1`–`S4.3.2`) | `[ ] Pending` |
+| **Phase 3** | `EPIC-3` | Native GPU Terminal Multiplexer (`vt` + `pty` + `ui`) | 3 (`F3.1`–`F3.3`) | 6 (`S3.1.1`–`S3.3.2`) | `[x] Done` |
+| **Phase 4** | `EPIC-4` | Live WebAssembly Browser Mirror & Delta Streaming (`wasm32`) | 3 (`F4.1`–`F4.3`) | 6 (`S4.1.1`–`S4.3.2`) | `[~] In Progress` |
 
 ---
 
@@ -336,7 +336,7 @@ Render the terminal character cells, 100k organism particle/energy overlay, and 
   - [x] `blood check`, `blood lint`, and `blood test` pass with exit code `0`.
 
 #### Story `S3.3.2`: Interactive Timeline Scrubber Bar, Fork Controls & Native `main.blood` Entrypoint
-- **Status:** `[ ] Pending`
+- **Status:** `[x] Done`
 - **Description:** Implement the interactive timeline scrubber state machine (`Live`, `Paused`, `Scrubbing(target_tick)`, `ForkPrompt`) handling play/pause toggle, slider drag-to-tick `seek(T)`, heat-brush click injection (`MUTATE_INJECT`), and 1-click "Fork Universe Here" action, wired into the native host entrypoint (`repo/main.blood`).
 - **Target Files:** `repo/ui_scrubber.blood`, `repo/main.blood`, `repo/ui_scrubber_tests.blood`
 - **Unit Test Specification (`repo/ui_scrubber_tests.blood`):**
@@ -345,9 +345,9 @@ Render the terminal character cells, 100k organism particle/energy overlay, and 
   - Dragging the scrubber seeks both terminal cells and simulation state synchronously within `< 10ms`.
   - Typing or injecting mutations while scrubbed to a historical tick automatically prompts or forks a new timeline branch rather than corrupting history.
 - **Acceptance Criteria:**
-  - [ ] Phase 3 Gate met: All `F3.1`–`F3.3` headless + UI interaction tests pass via `blood test`.
-  - [ ] `repo/main.blood` wires `provide { std.sys.Host }` cleanly as the native executable entrypoint.
-  - [ ] `blood check`, `blood lint`, and `blood test` pass with exit code `0`.
+  - [x] Phase 3 Gate met: All `F3.1`–`F3.3` headless + UI interaction tests pass via `blood test`.
+  - [x] `repo/main.blood` wires `provide { std.sys.Host }` cleanly as the native executable entrypoint.
+  - [x] `blood check`, `blood lint`, and `blood test` pass with exit code `0`.
 
 ---
 
