@@ -1,0 +1,471 @@
+namespace terrarium
+
+@derive(Copy, Eq, Show)
+pub enum MuxError {
+    InvalidPane
+    Store(StoreError)
+    Pty(PtyError)
+}
+
+/// One living terminal pane inside a `MuxSession`, coupling a `vt` screen with a 100k-capable `World`.
+pub struct MuxPane {
+    pub pane_id: u32
+    pub title: str
+    pub active_timeline_id: i64
+    pub term: TermPane
+    pub world: World
+    pub tape: std.Tape
+    pub max_tick: u64
+    pub paused: bool
+    pub split_ratio: f32
+    pub queued_inputs: Vec<DeltaEventRecord>
+    pub last_tick_deltas: Vec<DeltaEventRecord>
+}
+
+/// Multi-pane living terminal multiplexer session owning one shared `bsqlite` `TimelineStore`.
+pub linear struct MuxSession {
+    pub store: TimelineStore
+    pub panes: Vec<MuxPane>
+    pub focused_pane: u64
+    pub pacer: FramePacer
+}
+
+pub fn close_mux_session(move session: MuxSession) needs { std.sys.Fs } {
+    let MuxSession { store, panes: _, focused_pane: _, pacer: _ } = session
+    close_timeline_store(move store)
+}
+
+priv fn pack_mux_pane_keyframe(world: World, tape: std.Tape, term: TermPane) -> CompressedKeyframePayload {
+    let state_hash = world_state_hash(world)
+    let raw_world = encode_world_snapshot(world)
+    let world_blob_zstd = compress_blob_zstd(raw_world)
+    let vt_blob_zstd = encode_term_pane_zstd(term)
+    let tape_state = encode_tape_state(tape)
+
+    CompressedKeyframePayload {
+        state_hash,
+        tape_state,
+        world_blob_zstd,
+        vt_blob_zstd,
+        organism_count: world.organisms.len(),
+    }
+}
+
+/// Applies one causal `DeltaEventRecord` to `(TermPane, World)` deterministically (used in both live Stage 3 and headless seek replay).
+pub fn apply_mux_pane_delta(
+    mut term: TermPane,
+    mut world: World,
+    ev: DeltaEventRecord,
+) fails { StoreError } {
+    match ev.kind {
+        .PtyOut => {
+            feed_term_bytes(mut term, ev.payload)
+            let _ = bridge_term_to_heat(mut term, mut world)
+        }
+        .KeyIn => {}
+        .Resize => {
+            let (nc, nr) = decode_resize_payload(ev.payload)?
+            resize_term_and_world(mut term, mut world, nc, nr)
+        }
+        .MutateInject => {
+            let (col, row, delta) = decode_heat_inject_payload(ev.payload)?
+            inject_heat_cell(mut world, col, row, delta)
+        }
+    }
+}
+
+/// Creates a new `MuxSession` with an initial root pane (`pane_id = 0`).
+pub fn new_mux_session(
+    move store: TimelineStore,
+    root_name: str,
+    seed: u64,
+    organism_count: u64,
+    cols: u32,
+    rows: u32,
+) -> MuxSession needs { std.sys.Fs } fails { MuxError } {
+    let session = MuxSession {
+        store,
+        panes: [],
+        focused_pane: 0u64,
+        pacer: new_frame_pacer(),
+    }
+
+    let add_res = try add_mux_pane(mut session, root_name, seed, organism_count, cols, rows, 1.0f32)
+    match move add_res {
+        .Ok(_) => session
+        .Err(err) => {
+            close_mux_session(move session)
+            fail err
+        }
+    }
+}
+
+/// Spawns an additional living terminal pane inside `session`, persisting its tick-0 anchor keyframe.
+pub fn add_mux_pane(
+    mut session: MuxSession,
+    title: str,
+    seed: u64,
+    organism_count: u64,
+    cols: u32,
+    rows: u32,
+    split_ratio: f32,
+) -> u32 needs { std.sys.Fs } fails { MuxError } {
+    let pane_id = session.panes.len().to_u32()
+    let tape = std.tape.fresh(seed)
+    let world = init_world(organism_count, cols, rows, mut tape)
+    let term = new_term_pane(world.cols, world.rows)
+
+    let tl_id = create_timeline_row(
+        mut session.store,
+        title,
+        .None,
+        .None,
+        seed,
+        world.cols,
+        world.rows,
+        0i64,
+    ) catch {
+        se => fail .Store(se)
+    }
+
+    let kf0 = pack_mux_pane_keyframe(world, tape, term)
+    let _ = insert_keyframe_row(mut session.store, tl_id, 0u64, kf0, 0i64) catch {
+        se => fail .Store(se)
+    }
+
+    session.panes.push(MuxPane {
+        pane_id,
+        title: title.clone(),
+        active_timeline_id: tl_id,
+        term,
+        world,
+        tape,
+        max_tick: 0u64,
+        paused: false,
+        split_ratio: split_ratio.clamp(0.1f32, 1.0f32),
+        queued_inputs: [],
+        last_tick_deltas: [],
+    })
+
+    pane_id
+}
+
+pub fn focus_mux_pane(mut session: MuxSession, pane_idx: u64) fails { MuxError } {
+    if pane_idx >= session.panes.len() {
+        fail .InvalidPane
+    }
+    session.focused_pane = pane_idx
+}
+
+pub fn queue_pane_keys(mut session: MuxSession, pane_idx: u64, keys: [u8]) fails { MuxError } {
+    if pane_idx >= session.panes.len() {
+        fail .InvalidPane
+    }
+    if keys.is_empty() {
+        return
+    }
+    session.panes[pane_idx].queued_inputs.push(DeltaEventRecord {
+        tick: 0u64,
+        seq: 0u32,
+        kind: .KeyIn,
+        payload: keys.to_vec(),
+    })
+}
+
+pub fn queue_pane_resize(mut session: MuxSession, pane_idx: u64, cols: u32, rows: u32) fails { MuxError } {
+    if pane_idx >= session.panes.len() {
+        fail .InvalidPane
+    }
+    session.panes[pane_idx].queued_inputs.push(DeltaEventRecord {
+        tick: 0u64,
+        seq: 0u32,
+        kind: .Resize,
+        payload: encode_resize_payload(cols, rows),
+    })
+}
+
+pub fn queue_pane_heat_inject(mut session: MuxSession, pane_idx: u64, col: u32, row: u32, delta: f32) fails { MuxError } {
+    if pane_idx >= session.panes.len() {
+        fail .InvalidPane
+    }
+    session.panes[pane_idx].queued_inputs.push(DeltaEventRecord {
+        tick: 0u64,
+        seq: 0u32,
+        kind: .MutateInject,
+        payload: encode_heat_inject_payload(col, row, delta),
+    })
+}
+
+/// Executes the 6-stage deterministic tick pipeline across all unpaused panes in `session`:
+/// 1. Ingest (`PtyIo` + queued UI deltas) -> 2. Persist WAL batch -> 3. `vt` + Heat coupling ->
+/// 4. VM + SIMD step -> 5. 120-tick zstd Keyframe checkpoint -> (ready for Stage 6 UI render).
+pub fn step_mux_session_tick(
+    mut session: MuxSession,
+) needs { std.sys.Fs, PtyIo } fails { MuxError } {
+    let pane_count = session.panes.len()
+    for p_idx in 0u64..pane_count {
+        if session.panes[p_idx].paused {
+            session.panes[p_idx].last_tick_deltas.clear()
+            continue
+        }
+
+        let pid = session.panes[p_idx].pane_id
+        let tl_id = session.panes[p_idx].active_timeline_id
+        let next_tick = session.panes[p_idx].world.tick + 1u64
+
+        // Stage 1: Ingest PTY bytes & queued user inputs
+        let pty_bytes = PtyIo.poll_output(pid) catch {
+            pe => fail .Pty(pe)
+        }
+
+        let frame_events: Vec<DeltaEventRecord> = []
+        let seq: u32 = 0u32
+
+        if !pty_bytes.is_empty() {
+            frame_events.push(DeltaEventRecord {
+                tick: next_tick,
+                seq,
+                kind: .PtyOut,
+                payload: move pty_bytes,
+            })
+            seq += 1u32
+        }
+
+        let q_len = session.panes[p_idx].queued_inputs.len()
+        for q_i in 0u64..q_len {
+            let q_ev = session.panes[p_idx].queued_inputs[q_i].clone()
+            // Forward live side-effects to OS PTY
+            match q_ev.kind {
+                .KeyIn => {
+                    PtyIo.write_keys(pid, q_ev.payload) catch {
+                        pe => fail .Pty(pe)
+                    }
+                }
+                .Resize => {
+                    let (nc, nr) = decode_resize_payload(q_ev.payload) catch {
+                        se => fail .Store(se)
+                    }
+                    PtyIo.resize_pty(pid, nc, nr) catch {
+                        pe => fail .Pty(pe)
+                    }
+                }
+                .PtyOut | .MutateInject => {}
+            }
+
+            frame_events.push(DeltaEventRecord {
+                tick: next_tick,
+                seq,
+                kind: q_ev.kind,
+                payload: move q_ev.payload,
+            })
+            seq += 1u32
+        }
+        session.panes[p_idx].queued_inputs.clear()
+
+        // Stage 2: Persist batched DeltaEvents atomically to bsqlite
+        if !frame_events.is_empty() {
+            let _ = append_deltas_batch(mut session.store, tl_id, frame_events) catch {
+                se => fail .Store(se)
+            }
+        }
+
+        // Stage 3: Apply events to vt screen and couple dirty cells into World.heat_grid
+        for e_i in 0u64..frame_events.len() {
+            apply_mux_pane_delta(
+                mut session.panes[p_idx].term,
+                mut session.panes[p_idx].world,
+                frame_events[e_i],
+            ) catch {
+                se => fail .Store(se)
+            }
+        }
+        session.panes[p_idx].last_tick_deltas = move frame_events
+
+        // Stage 4: Step organism bytecode VM + 8-wide f32x8 SIMD kinematics + thermal cooling
+        step_world_tick(mut session.panes[p_idx].world, mut session.panes[p_idx].tape)
+        let now_tick = session.panes[p_idx].world.tick
+        if now_tick > session.panes[p_idx].max_tick {
+            session.panes[p_idx].max_tick = now_tick
+            advance_timeline_head_tick(mut session.store, tl_id, now_tick) catch {
+                se => fail .Store(se)
+            }
+        }
+
+        // Stage 5: Periodic 120-tick zstd Keyframe checkpoint (World + TermPane + Tape + Blake3 hash)
+        if (now_tick % KEYFRAME_INTERVAL) == 0u64 {
+            let kf = pack_mux_pane_keyframe(
+                session.panes[p_idx].world,
+                session.panes[p_idx].tape,
+                session.panes[p_idx].term,
+            )
+            let _ = insert_keyframe_row(mut session.store, tl_id, now_tick, kf, 0i64) catch {
+                se => fail .Store(se)
+            }
+        }
+    }
+}
+
+/// Seeks a single pane `pane_idx` to `(timeline_id, target_tick)` synchronously rewinding BOTH `TermPane` text and `World` organisms!
+pub fn seek_mux_pane(
+    mut session: MuxSession,
+    pane_idx: u64,
+    timeline_id: i64,
+    target_tick: u64,
+) -> u64 needs { std.sys.Fs } fails { MuxError } {
+    if pane_idx >= session.panes.len() {
+        fail .InvalidPane
+    }
+
+    let max_avail = query_timeline_max_tick(mut session.store, timeline_id) catch {
+        se => fail .Store(se)
+    }
+    if target_tick > max_avail {
+        fail .Store(.SeekOutOfRange)
+    }
+
+    // Walk parent_timeline_id chain if seeking before fork_tick
+    let owner_id = timeline_id
+    loop (depth: u64 = 0u64) {
+        if depth > 1_024u64 {
+            fail .Store(.CorruptRow)
+        }
+        let tl = get_timeline_row(mut session.store, owner_id) catch {
+            se => fail .Store(se)
+        }
+        if tl.fork_tick is .Some(ft) {
+            if target_tick < ft {
+                let .Some(pid) = tl.parent_timeline_id else { fail .Store(.CorruptRow) }
+                owner_id = pid
+                continue(depth + 1u64)
+            }
+        }
+        break
+    }
+
+    let kf = load_nearest_keyframe(mut session.store, owner_id, target_tick) catch {
+        se => fail .Store(se)
+    }
+
+    let (restored_w, restored_tape) = unpack_world_keyframe_zstd(
+        kf.state_hash,
+        kf.tape_state,
+        kf.world_blob_zstd,
+        MAX_SNAPSHOT_UNCOMPRESSED_BYTES,
+    ) catch {
+        se => fail .Store(.Snapshot(se))
+    }
+
+    let restored_term = decode_term_pane_zstd(kf.vt_blob_zstd) catch {
+        se => fail .Store(.Snapshot(se))
+    }
+
+    // Collect ordered deltas across lineage chain in (kf.tick, target_tick]
+    let deltas: Vec<DeltaEventRecord> = []
+    if target_tick > kf.tick {
+        let seg_ids: Vec<i64> = []
+        let seg_lo: Vec<u64> = []
+        let seg_hi: Vec<u64> = []
+        let curr = timeline_id
+        let upper = target_tick
+
+        loop (depth: u64 = 0u64) {
+            if depth > 1_024u64 {
+                fail .Store(.CorruptRow)
+            }
+            let tl = get_timeline_row(mut session.store, curr) catch {
+                se => fail .Store(se)
+            }
+            let lo: u64 = match tl.fork_tick {
+                .Some(ft) => std.num.max(kf.tick, ft)
+                .None => kf.tick
+            }
+            if upper > lo {
+                seg_ids.push(curr)
+                seg_lo.push(lo)
+                seg_hi.push(upper)
+            }
+            if lo <= kf.tick {
+                break
+            }
+            let .Some(pid) = tl.parent_timeline_id else { break }
+            upper = lo
+            curr = pid
+            continue(depth + 1u64)
+        }
+
+        let s_count = seg_ids.len()
+        for rev in 0u64..s_count {
+            let idx = (s_count - 1u64) - rev
+            let chunk = load_deltas_range(mut session.store, seg_ids[idx], seg_lo[idx], seg_hi[idx]) catch {
+                se => fail .Store(se)
+            }
+            for c_i in 0u64..chunk.len() {
+                deltas.push(chunk[c_i].clone())
+            }
+        }
+    }
+
+    let cursor: u64 = 0u64
+    for step_t in (kf.tick + 1u64)..=target_tick {
+        while cursor < deltas.len() && deltas[cursor].tick == step_t {
+            apply_mux_pane_delta(mut restored_term, mut restored_w, deltas[cursor]) catch {
+                se => fail .Store(se)
+            }
+            cursor += 1u64
+        }
+        step_world_tick(mut restored_w, mut restored_tape)
+    }
+
+    session.panes[pane_idx].active_timeline_id = timeline_id
+    session.panes[pane_idx].term = move restored_term
+    session.panes[pane_idx].world = move restored_w
+    session.panes[pane_idx].tape = move restored_tape
+    session.panes[pane_idx].max_tick = max_avail
+    session.panes[pane_idx].queued_inputs.clear()
+    session.panes[pane_idx].last_tick_deltas.clear()
+
+    target_tick - kf.tick
+}
+
+/// Forks a new parallel timeline branch on `pane_idx` at `fork_tick`, preserving `TermPane` + `World` state.
+pub fn fork_mux_pane_timeline(
+    mut session: MuxSession,
+    pane_idx: u64,
+    fork_tick: u64,
+    branch_name: str,
+) -> i64 needs { std.sys.Fs } fails { MuxError } {
+    if pane_idx >= session.panes.len() {
+        fail .InvalidPane
+    }
+    let parent_id = session.panes[pane_idx].active_timeline_id
+    let _ = seek_mux_pane(mut session, pane_idx, parent_id, fork_tick)?
+
+    let parent_tl = get_timeline_row(mut session.store, parent_id) catch {
+        se => fail .Store(se)
+    }
+    let child_id = create_timeline_row(
+        mut session.store,
+        branch_name,
+        .Some(parent_id),
+        .Some(fork_tick),
+        parent_tl.initial_seed,
+        session.panes[pane_idx].world.cols,
+        session.panes[pane_idx].world.rows,
+        0i64,
+    ) catch {
+        se => fail .Store(se)
+    }
+
+    let anchor = pack_mux_pane_keyframe(
+        session.panes[pane_idx].world,
+        session.panes[pane_idx].tape,
+        session.panes[pane_idx].term,
+    )
+    let _ = insert_keyframe_row(mut session.store, child_id, fork_tick, anchor, 0i64) catch {
+        se => fail .Store(se)
+    }
+
+    session.panes[pane_idx].active_timeline_id = child_id
+    session.panes[pane_idx].max_tick = fork_tick
+    child_id
+}

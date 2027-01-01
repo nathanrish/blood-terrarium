@@ -49,13 +49,34 @@ pub fn effects_self_check() -> bool {
     }
 }
 
+pub fn mux_self_check() -> bool {
+    provide { std.sys.MemFs, PtyIo.Null } {
+        let res: Option<bool> = try {
+            let store = open_timeline_store("mux_boot.db")?
+            let session = new_mux_session(move store, "main", 7u64, 4u64, 80u32, 24u32)?
+            defer close_mux_session(move session)
+            let _ = add_mux_pane(mut session, "aux", 8u64, 4u64, 80u32, 24u32, 0.5f32)?
+            focus_mux_pane(mut session, 0u64)?
+            queue_pane_keys(mut session, 0u64, std.bytes.of_str("pwd\n"))?
+            queue_pane_resize(mut session, 0u64, 80u32, 24u32)?
+            queue_pane_heat_inject(mut session, 0u64, 1u32, 1u32, 0.5f32)?
+            step_mux_session_tick(mut session)?
+            let tl0 = session.panes[0u64].active_timeline_id
+            let _ = seek_mux_pane(mut session, 0u64, tl0, 1u64)?
+            let branch = fork_mux_pane_timeline(mut session, 0u64, 1u64, "mux-fork")?
+            branch != tl0
+        }
+        res ?? false
+    }
+}
+
 pub fn banner() -> str {
     let tape = std.tape.fresh(42u64)
     let w = init_world(16u64, 80u32, 24u32, mut tape)
     inject_heat_cell(mut w, 0u32, 0u32, 0.25f32)
     step_world_tick(mut w, mut tape)
     let kf = pack_world_keyframe_zstd(w, tape, [])
-    let restored_ok = (try unpack_world_keyframe_zstd(kf.state_hash, kf.tape_state, kf.world_blob_zstd, MAX_SNAPSHOT_UNCOMPRESSED_BYTES)).is_ok() && (try decompress_blob_zstd(kf.vt_blob_zstd, 64u64)).is_ok() && store_self_check() && term_self_check() && effects_self_check()
+    let restored_ok = (try unpack_world_keyframe_zstd(kf.state_hash, kf.tape_state, kf.world_blob_zstd, MAX_SNAPSHOT_UNCOMPRESSED_BYTES)).is_ok() && (try decompress_blob_zstd(kf.vt_blob_zstd, 64u64)).is_ok() && store_self_check() && term_self_check() && effects_self_check() && mux_self_check()
     let digest = world_state_hash(w)
     let d0 = digest[0u64]
     let h = read_heat_at(w, 0.0f32, 0.0f32)

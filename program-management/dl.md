@@ -303,7 +303,7 @@ Isolate all OS process/PTY and wall-clock timing behind Blood typed services (`s
   - [x] `blood check`, `blood lint`, and `blood test` pass with exit code `0`.
 
 #### Story `S3.2.2`: Multi-Pane Session Controller & 6-Stage Deterministic Tick Pipeline
-- **Status:** `[ ] Pending`
+- **Status:** `[x] Done`
 - **Description:** Implement `MuxSession` managing one or more living terminal panes (`PaneId`, active focus, split layout ratios) and executing the 6-stage tick pipeline (`1. Ingest -> 2. Persist/Emit Deltas -> 3. vt + Heat Update -> 4. VM + SIMD Step -> 5. Periodic 120-tick Keyframe -> 6. Render Snapshot View`).
 - **Target Files:** `repo/mux_session.blood`, `repo/mux_session_tests.blood`
 - **Unit Test Specification (`repo/mux_session_tests.blood`):**
@@ -312,9 +312,9 @@ Isolate all OS process/PTY and wall-clock timing behind Blood typed services (`s
   - Clean multi-pane isolation and deterministic 6-stage execution order on every tick.
   - Automatic keyframe persistence at `tick % 120 == 0` verified under `Tasks.Deterministic`.
 - **Acceptance Criteria:**
-  - [ ] Supports creating, focusing, resizing, and stepping multiple panes.
-  - [ ] Pause/Scrub mode halts live PTY mutation of historical ticks (buffering or forking cleanly on resume).
-  - [ ] `blood check`, `blood lint`, and `blood test` pass with exit code `0`.
+  - [x] Supports creating, focusing, resizing, and stepping multiple panes.
+  - [x] Pause/Scrub mode halts live PTY mutation of historical ticks (buffering or forking cleanly on resume).
+  - [x] `blood check`, `blood lint`, and `blood test` pass with exit code `0`.
 
 ---
 

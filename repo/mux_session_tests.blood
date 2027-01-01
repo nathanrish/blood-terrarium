@@ -1,0 +1,60 @@
+namespace terrarium
+
+test "MuxSession 6-stage pipeline coordinates multi-pane PTY ingestion, heat feeding, and bsqlite keyframes" {
+    provide { std.sys.MemFs, PtyIo.Scripted, FrameClock.Simulated, std.tasks.Tasks.Deterministic } {
+        let store = open_timeline_store("mux_test.db")?
+        let session = new_mux_session(move store, "pane-0-shell", 1001u64, 24u64, 80u32, 24u32)?
+        defer close_mux_session(move session)
+
+        // Add second split pane (Pane 1)
+        let p1_id = add_mux_pane(mut session, "pane-1-logs", 2002u64, 16u64, 80u32, 24u32, 0.5f32)?
+        assert p1_id == 1u32
+        assert session.panes.len() == 2u64
+        focus_mux_pane(mut session, 1u64)?
+        assert session.focused_pane == 1u64
+
+        // Schedule shell output on Pane 0 at ticks 10 and 150
+        PtyScriptControl.schedule_output(0u32, 10u64, std.bytes.of_str("hello-at-10\r\n"))
+        PtyScriptControl.schedule_output(0u32, 150u64, std.bytes.of_str("\x1b[1;31mERROR-AT-150\x1b[0m\r\n"))
+
+        let p0_tl = session.panes[0u64].active_timeline_id
+        let hash_at_90 = [0u8; 32]
+        let row0_at_90 = ""
+
+        for tick in 1u64..=250u64 {
+            PtyScriptControl.set_script_tick(tick)
+            if tick == 20u64 {
+                queue_pane_keys(mut session, 1u64, std.bytes.of_str("htop\n"))?
+            }
+            if tick == 50u64 {
+                queue_pane_heat_inject(mut session, 0u64, 10u32, 5u32, 1.5f32)?
+            }
+            step_mux_session_tick(mut session)?
+
+            if tick == 90u64 {
+                hash_at_90 = world_state_hash(session.panes[0u64].world)
+                row0_at_90 = term_row_text(session.panes[0u64].term, 0u32)
+            }
+        }
+
+        // Verify keystrokes forwarded to Pane 1 PTY
+        assert PtyScriptControl.take_captured_keys(1u32) == std.bytes.of_str("htop\n")
+
+        // Verify 2 automatic 120-tick keyframes (tick 120 and tick 240) exist on Pane 0
+        let kf240 = load_nearest_keyframe(mut session.store, p0_tl, 250u64)?
+        assert kf240.tick == 240u64
+        let kf120 = load_nearest_keyframe(mut session.store, p0_tl, 239u64)?
+        assert kf120.tick == 120u64
+
+        // At tick 250, row 1 of Pane 0 shows "ERROR-AT-150"
+        assert term_row_text(session.panes[0u64].term, 1u32).starts_with("ERROR-AT-150")
+
+        // Scrub Pane 0 back to tick 90 (before tick 150!) -> BOTH terminal text and organism hash rewind!
+        let replayed = seek_mux_pane(mut session, 0u64, p0_tl, 90u64)?
+        assert replayed == 90u64
+        assert session.panes[0u64].world.tick == 90u64
+        assert world_state_hash(session.panes[0u64].world) == hash_at_90
+        assert term_row_text(session.panes[0u64].term, 0u32) == row0_at_90
+        assert term_row_text(session.panes[0u64].term, 1u32) == ""
+    }
+}
