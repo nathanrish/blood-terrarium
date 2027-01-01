@@ -79,12 +79,24 @@ pub fn mux_self_check() -> bool {
             dispatch_scrubber_msg(mut scrub, mut session, 0u64, .ForkConfirmed("mux-fork"))?
             dispatch_scrubber_msg(mut scrub, mut session, 0u64, .ResumeClicked)?
             let branch = scrub.active_timeline_id
-            let wire = encode_wire_frame(.ParityHeartbeat(ParityHeartbeatMsg {
-                tick: 1u64,
-                state_hash: world_state_hash(session.panes[0u64].world),
-            }))
-            let wire_ok = (try decode_wire_frame(wire)).is_ok()
-            branch != tl0 && lum > 0u32 && !scene.hud_text.is_empty() && wire_ok
+            let burst = plan_catchup_burst(mut session, 0u64)?
+            let ring = new_subscriber_ring(DEFAULT_SUBSCRIBER_RING_CAP)
+            for b_i in 0u64..burst.len() {
+                push_subscriber_frame(mut ring, burst[b_i].clone())
+            }
+            let drained = drain_subscriber_frames(mut ring)
+            let rep_tape = std.tape.fresh(0u64)
+            let rep_world = init_world(1u64, 4u32, 4u32, mut rep_tape)
+            let rep_term = new_term_pane(4u32, 4u32)
+            let wire_ok = true
+            for d_i in 0u64..drained.len() {
+                let frame = decode_wire_frame(drained[d_i])?
+                let chk = apply_wire_frame_to_replica(mut rep_term, mut rep_world, mut rep_tape, frame)?
+                if chk == .Some(false) {
+                    wire_ok = false
+                }
+            }
+            branch != tl0 && lum > 0u32 && !scene.hud_text.is_empty() && wire_ok && rep_world.tick == session.panes[0u64].world.tick
         }
         res ?? false
     }

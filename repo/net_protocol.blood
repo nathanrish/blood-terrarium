@@ -281,3 +281,205 @@ pub fn decode_wire_frame(raw: [u8]) -> WireFrame fails { ProtocolError } {
         _ => fail .BadFrameTag
     }
 }
+
+pub const DEFAULT_SUBSCRIBER_RING_CAP: u64 = 256u64
+
+/// Bounded per-subscriber outbound wire buffer that sheds stale frames and marks `needs_resync` on backpressure.
+pub struct SubscriberRingQueue {
+    pub max_frames: u64
+    pub frames: Vec<Vec<u8>>
+    pub needs_resync: bool
+    pub dropped_frames: u64
+}
+
+pub fn new_subscriber_ring(max_frames: u64) -> SubscriberRingQueue {
+    let cap = if max_frames == 0u64 { 1u64 } else { max_frames }
+    SubscriberRingQueue {
+        max_frames: cap,
+        frames: Vec.with_capacity<Vec<u8>>(cap),
+        needs_resync: false,
+        dropped_frames: 0u64,
+    }
+}
+
+pub fn push_subscriber_frame(mut q: SubscriberRingQueue, move encoded_frame: Vec<u8>) {
+    if q.frames.len() >= q.max_frames {
+        q.dropped_frames += q.frames.len()
+        q.frames.clear()
+        q.needs_resync = true
+    }
+    q.frames.push(move encoded_frame)
+}
+
+pub fn drain_subscriber_frames(mut q: SubscriberRingQueue) -> Vec<Vec<u8>> {
+    let out = Vec.with_capacity<Vec<u8>>(q.frames.len())
+    for i in 0u64..q.frames.len() {
+        out.push(q.frames[i].clone())
+    }
+    q.frames.clear()
+    out
+}
+
+/// Plans a complete `TRW1` binary catch-up burst (`0x01 Handshake` + `<= 119` trailing `0x02 LiveDelta` ticks + `0x03 ParityHeartbeat`)
+/// so a late-joining or recovering Wasm browser client lands bit-identically on `pane.world.tick`.
+pub fn plan_catchup_burst(
+    mut session: MuxSession,
+    pane_idx: u64,
+) -> Vec<Vec<u8>> needs { std.sys.Fs } fails { MuxError } {
+    if pane_idx >= session.panes.len() {
+        fail .InvalidPane
+    }
+
+    let current_tick = session.panes[pane_idx].world.tick
+    let tl_id = session.panes[pane_idx].active_timeline_id
+    let tl_meta = get_timeline_row(mut session.store, tl_id) catch {
+        se => fail .Store(se)
+    }
+
+    // Walk ancestor timeline if current_tick < fork_tick
+    let owner_id = tl_id
+    loop (depth: u64 = 0u64) {
+        if depth > 1_024u64 {
+            fail .Store(.CorruptRow)
+        }
+        let tl = get_timeline_row(mut session.store, owner_id) catch {
+            se => fail .Store(se)
+        }
+        if tl.fork_tick is .Some(ft) {
+            if current_tick < ft {
+                let .Some(pid) = tl.parent_timeline_id else { fail .Store(.CorruptRow) }
+                owner_id = pid
+                continue(depth + 1u64)
+            }
+        }
+        break
+    }
+
+    let kf = load_nearest_keyframe(mut session.store, owner_id, current_tick) catch {
+        se => fail .Store(se)
+    }
+
+    // Collect ordered delta events in (kf.tick, current_tick] across fork lineage
+    let deltas: Vec<DeltaEventRecord> = []
+    if current_tick > kf.tick {
+        let seg_ids: Vec<i64> = []
+        let seg_lo: Vec<u64> = []
+        let seg_hi: Vec<u64> = []
+        let curr = tl_id
+        let upper = current_tick
+
+        loop (depth: u64 = 0u64) {
+            if depth > 1_024u64 {
+                fail .Store(.CorruptRow)
+            }
+            let tl = get_timeline_row(mut session.store, curr) catch {
+                se => fail .Store(se)
+            }
+            let lo: u64 = match tl.fork_tick {
+                .Some(ft) => std.num.max(kf.tick, ft)
+                .None => kf.tick
+            }
+            if upper > lo {
+                seg_ids.push(curr)
+                seg_lo.push(lo)
+                seg_hi.push(upper)
+            }
+            if lo <= kf.tick {
+                break
+            }
+            let .Some(pid) = tl.parent_timeline_id else { break }
+            upper = lo
+            curr = pid
+            continue(depth + 1u64)
+        }
+
+        let s_count = seg_ids.len()
+        for rev in 0u64..s_count {
+            let idx = (s_count - 1u64) - rev
+            let chunk = load_deltas_range(mut session.store, seg_ids[idx], seg_lo[idx], seg_hi[idx]) catch {
+                se => fail .Store(se)
+            }
+            for c_i in 0u64..chunk.len() {
+                deltas.push(chunk[c_i].clone())
+            }
+        }
+    }
+
+    let trailing_ticks = current_tick - kf.tick
+    let burst = Vec.with_capacity<Vec<u8>>(2u64 + trailing_ticks)
+
+    let hs = WireFrame.Handshake(HandshakeMsg {
+        timeline_id: tl_id,
+        initial_seed: tl_meta.initial_seed,
+        cols: session.panes[pane_idx].world.cols,
+        rows: session.panes[pane_idx].world.rows,
+        keyframe_tick: kf.tick,
+        organism_count: kf.organism_count,
+        state_hash: kf.state_hash,
+        tape_state: kf.tape_state,
+        world_blob_zstd: kf.world_blob_zstd,
+        vt_blob_zstd: kf.vt_blob_zstd,
+    })
+    burst.push(encode_wire_frame(hs))
+
+    let cursor: u64 = 0u64
+    for step_t in (kf.tick + 1u64)..=current_tick {
+        let tick_evs: Vec<DeltaEventRecord> = []
+        while cursor < deltas.len() && deltas[cursor].tick == step_t {
+            tick_evs.push(deltas[cursor].clone())
+            cursor += 1u64
+        }
+        burst.push(encode_wire_frame(.LiveDelta(LiveDeltaMsg {
+            tick: step_t,
+            events: move tick_evs,
+        })))
+    }
+
+    burst.push(encode_wire_frame(.ParityHeartbeat(ParityHeartbeatMsg {
+        tick: current_tick,
+        state_hash: world_state_hash(session.panes[pane_idx].world),
+    })))
+
+    burst
+}
+
+/// Applies one decoded `WireFrame` to a client replica `(TermPane, World, std.Tape)`.
+/// Returns `.Some(true)` on matching `ParityHeartbeat`, `.Some(false)` on parity drift, or `.None` on `Handshake`/`LiveDelta`.
+pub fn apply_wire_frame_to_replica(
+    mut term: TermPane,
+    mut world: World,
+    mut tape: std.Tape,
+    frame: WireFrame,
+) -> Option<bool> fails { StoreError } {
+    match frame {
+        .Handshake(hs) => {
+            let (w, t) = unpack_world_keyframe_zstd(
+                hs.state_hash,
+                hs.tape_state,
+                hs.world_blob_zstd,
+                MAX_SNAPSHOT_UNCOMPRESSED_BYTES,
+            ) catch {
+                se => fail .Snapshot(se)
+            }
+            let p = decode_term_pane_zstd(hs.vt_blob_zstd) catch {
+                se => fail .Snapshot(se)
+            }
+            term = move p
+            world = move w
+            tape = move t
+            .None
+        }
+        .LiveDelta(ld) => {
+            for i in 0u64..ld.events.len() {
+                apply_mux_pane_delta(mut term, mut world, ld.events[i])?
+            }
+            step_world_tick(mut world, mut tape)
+            .None
+        }
+        .ParityHeartbeat(hb) => {
+            let ok = world.tick == hb.tick && world_state_hash(world) == hb.state_hash
+            .Some(ok)
+        }
+        .ResyncRequest(_) => .None
+    }
+}

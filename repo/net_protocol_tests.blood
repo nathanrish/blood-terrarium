@@ -19,7 +19,7 @@ test "all 4 binary wire frames round-trip with exact payload fidelity" (seed: u6
         world_blob_zstd: kf.world_blob_zstd,
         vt_blob_zstd: kf.vt_blob_zstd,
     })
-    let raw_hs = encode_wire_frame(f_hs.clone())
+    let raw_hs = encode_wire_frame(f_hs)
     assert decode_wire_frame(raw_hs)? == f_hs
 
     // 2. 0x02 LiveDelta round-trip + < 64B single-keystroke & < 1KB shell line budget check
@@ -33,7 +33,7 @@ test "all 4 binary wire frames round-trip with exact payload fidelity" (seed: u6
             payload: [key_byte].to_vec(),
         }],
     })
-    let raw_small = encode_wire_frame(f_delta_small.clone())
+    let raw_small = encode_wire_frame(f_delta_small)
     assert raw_small.len() < 64u64
     assert decode_wire_frame(raw_small)? == f_delta_small
 
@@ -46,7 +46,7 @@ test "all 4 binary wire frames round-trip with exact payload fidelity" (seed: u6
             payload: t.bytes(120u64),
         }],
     })
-    let raw_line = encode_wire_frame(f_delta_line.clone())
+    let raw_line = encode_wire_frame(f_delta_line)
     assert raw_line.len() < 1_024u64
     assert decode_wire_frame(raw_line)? == f_delta_line
 
@@ -55,7 +55,7 @@ test "all 4 binary wire frames round-trip with exact payload fidelity" (seed: u6
         tick: 240u64,
         state_hash: world_state_hash(w),
     })
-    let raw_hb = encode_wire_frame(f_hb.clone())
+    let raw_hb = encode_wire_frame(f_hb)
     assert raw_hb.len() == 53u64
     assert decode_wire_frame(raw_hb)? == f_hb
 
@@ -65,7 +65,7 @@ test "all 4 binary wire frames round-trip with exact payload fidelity" (seed: u6
         last_good_tick: 120u64,
         reason_code: 2u8,
     })
-    let raw_rq = encode_wire_frame(f_rq.clone())
+    let raw_rq = encode_wire_frame(f_rq)
     assert raw_rq.len() == 30u64
     assert decode_wire_frame(raw_rq)? == f_rq
 }
@@ -97,4 +97,66 @@ test "wire decoder rejects unknown frame tags, CRC mismatches, and truncated pay
     // Truncated header & truncated body
     assert (try decode_wire_frame(valid[0u64..8u64])).err() == .Some(.TruncatedFrame)
     assert (try decode_wire_frame(valid[0u64..(valid.len() - 1u64)])).err() == .Some(.TruncatedFrame)
+}
+
+test "late-joining client at tick 317 receives keyframe 240 plus deltas (240..=317) and matches host hash" {
+    provide { std.sys.MemFs, PtyIo.Scripted } {
+        let store = open_timeline_store("catchup_317.db")?
+        let session = new_mux_session(move store, "live-host", 8080u64, 32u64, 80u32, 24u32)?
+        defer close_mux_session(move session)
+
+        PtyScriptControl.schedule_output(0u32, 50u64, std.bytes.of_str("early-log\r\n"))
+        PtyScriptControl.schedule_output(0u32, 265u64, std.bytes.of_str("\x1b[1;31mpost-kf240-alert\x1b[0m\r\n"))
+
+        for tick in 1u64..=317u64 {
+            PtyScriptControl.set_script_tick(tick)
+            if tick == 280u64 {
+                queue_pane_heat_inject(mut session, 0u64, 15u32, 4u32, 2.25f32)?
+            }
+            step_mux_session_tick(mut session)?
+        }
+
+        let host_hash_317 = world_state_hash(session.panes[0u64].world)
+        let host_row1 = term_row_text(session.panes[0u64].term, 1u32)
+
+        // Plan catch-up burst for a late-joining Wasm browser client at tick 317:
+        // 1 Handshake (at keyframe 240) + 77 LiveDelta frames (241..=317) + 1 ParityHeartbeat = 79 frames!
+        let burst = plan_catchup_burst(mut session, 0u64)?
+        assert burst.len() == 79u64
+
+        // Apply burst to a blank client replica
+        let client_tape = std.tape.fresh(0u64)
+        let client_world = init_world(1u64, 4u32, 4u32, mut client_tape)
+        let client_term = new_term_pane(4u32, 4u32)
+        let parity_verified = false
+
+        for i in 0u64..burst.len() {
+            let decoded = decode_wire_frame(burst[i])?
+            if decoded is .Handshake(hs) {
+                assert hs.keyframe_tick == 240u64
+            }
+            let check = apply_wire_frame_to_replica(mut client_term, mut client_world, mut client_tape, decoded)?
+            if check is .Some(ok) {
+                assert ok
+                parity_verified = true
+            }
+        }
+
+        assert parity_verified
+        assert client_world.tick == 317u64
+        assert world_state_hash(client_world) == host_hash_317
+        assert term_row_text(client_term, 1u32) == host_row1
+
+        // Also verify bounded SubscriberRingQueue sheds stale frames and sets needs_resync on overflow
+        let ring = new_subscriber_ring(4u64)
+        for k in 0u64..6u64 {
+            push_subscriber_frame(mut ring, [k.to_u8()].to_vec())
+        }
+        assert ring.needs_resync
+        assert ring.dropped_frames == 4u64
+        assert ring.frames.len() <= 4u64
+        let drained = drain_subscriber_frames(mut ring)
+        assert drained.len() == 2u64
+        assert ring.frames.is_empty()
+    }
 }

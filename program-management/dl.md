@@ -376,7 +376,7 @@ Implement the framing codec for `0x01 Handshake` (TimelineMeta + zstd Keyframe),
   - [x] `blood check`, `blood lint`, and `blood test` pass with exit code `0`.
 
 #### Story `S4.1.2`: Stream Chunker, Backpressure Ring-Buffer & Late-Joiner Catch-Up Planner
-- **Status:** `[ ] Pending`
+- **Status:** `[x] Done`
 - **Description:** Implement `MirrorCatchUpPlanner` so a newly connected browser client (or a slow client recovering from backpressure) receives the latest zstd `Keyframe` (`0x01`) plus any trailing `DeltaEvent` frames (`0x02`) since that keyframe to land seamlessly on `current_tick`.
 - **Target Files:** `repo/net_protocol.blood`, `repo/net_protocol_tests.blood`
 - **Unit Test Specification (`repo/net_protocol_tests.blood`):**
@@ -385,9 +385,9 @@ Implement the framing codec for `0x01 Handshake` (TimelineMeta + zstd Keyframe),
   - Late-joining clients synchronize to `current_tick` in `<= 1` keyframe + `<= 119` delta ticks with exact `state_hash` parity.
   - Bounded ring buffer drops stale live frames cleanly and triggers keyframe resync if a slow client falls `> MAX_LAG_TICKS` behind.
 - **Acceptance Criteria:**
-  - [ ] Zero memory growth when slow subscribers stall (bounded subscriber queue).
-  - [ ] Verified bit-identical catch-up across keyframe boundaries and mid-interval ticks.
-  - [ ] `blood check`, `blood lint`, and `blood test` pass with exit code `0`.
+  - [x] Zero memory growth when slow subscribers stall (bounded subscriber queue).
+  - [x] Verified bit-identical catch-up across keyframe boundaries and mid-interval ticks.
+  - [x] `blood check`, `blood lint`, and `blood test` pass with exit code `0`.
 
 ---
 
