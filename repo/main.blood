@@ -34,13 +34,28 @@ pub fn term_self_check() -> bool {
     ok && heated >= 4u64 && term_cell_codepoint(pane, 0u32, 0u32) == 98u32 && term_cell_fg(pane, 0u32, 0u32) == .Default && term_row_text(pane, 0u32).starts_with("boot")
 }
 
+pub fn effects_self_check() -> bool {
+    provide { PtyIo.Null, FrameClock.Live } {
+        let pacer = new_frame_pacer()
+        let t0 = FrameClock.now_ns()
+        let _ = advance_frame_pacer(mut pacer, t0)
+        let res = try {
+            let _ = PtyIo.poll_output(0u32)?
+            PtyIo.write_keys(0u32, [])?
+            PtyIo.resize_pty(0u32, 80u32, 24u32)?
+            true
+        }
+        res.unwrap_or(false)
+    }
+}
+
 pub fn banner() -> str {
     let tape = std.tape.fresh(42u64)
     let w = init_world(16u64, 80u32, 24u32, mut tape)
     inject_heat_cell(mut w, 0u32, 0u32, 0.25f32)
     step_world_tick(mut w, mut tape)
     let kf = pack_world_keyframe_zstd(w, tape, [])
-    let restored_ok = (try unpack_world_keyframe_zstd(kf.state_hash, kf.tape_state, kf.world_blob_zstd, MAX_SNAPSHOT_UNCOMPRESSED_BYTES)).is_ok() && (try decompress_blob_zstd(kf.vt_blob_zstd, 64u64)).is_ok() && store_self_check() && term_self_check()
+    let restored_ok = (try unpack_world_keyframe_zstd(kf.state_hash, kf.tape_state, kf.world_blob_zstd, MAX_SNAPSHOT_UNCOMPRESSED_BYTES)).is_ok() && (try decompress_blob_zstd(kf.vt_blob_zstd, 64u64)).is_ok() && store_self_check() && term_self_check() && effects_self_check()
     let digest = world_state_hash(w)
     let d0 = digest[0u64]
     let h = read_heat_at(w, 0.0f32, 0.0f32)

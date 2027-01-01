@@ -1,0 +1,196 @@
+namespace terrarium
+
+@derive(Copy, Eq, Show)
+pub enum PtyError {
+    PaneNotFound
+    IoFailed
+    Closed
+}
+
+priv struct ScheduledPtyChunk {
+    priv pane_id: u32
+    priv due_tick: u64
+    priv data: Vec<u8>
+    priv delivered: bool
+}
+
+priv struct CapturedPtyKeys {
+    priv pane_id: u32
+    priv data: Vec<u8>
+}
+
+@derive(Copy, Eq, Show)
+priv struct CapturedPtyResize {
+    priv pane_id: u32
+    priv cols: u32
+    priv rows: u32
+}
+
+priv struct ScriptedPtyState {
+    priv current_tick: u64
+    priv scheduled: Vec<ScheduledPtyChunk>
+    priv sent_keys: Vec<CapturedPtyKeys>
+    priv resizes: Vec<CapturedPtyResize>
+}
+
+priv fn new_scripted_pty_state() -> ScriptedPtyState {
+    ScriptedPtyState {
+        current_tick: 0u64,
+        scheduled: [],
+        sent_keys: [],
+        resizes: [],
+    }
+}
+
+/// Capability interface isolating all pseudo-terminal shell I/O from the deterministic multiplexer core.
+pub service PtyIo {
+    fn poll_output(pane_id: u32) -> Vec<u8> fails { PtyError };
+    fn write_keys(pane_id: u32, keys: [u8]) fails { PtyError };
+    fn resize_pty(pane_id: u32, cols: u32, rows: u32) fails { PtyError };
+}
+
+/// Test/simulation control service paired with `PtyIo.Scripted`.
+pub service PtyScriptControl {
+    fn schedule_output(pane_id: u32, due_tick: u64, bytes: [u8]);
+    fn set_script_tick(tick: u64);
+    fn take_captured_keys(pane_id: u32) -> Vec<u8>;
+    fn latest_resize(pane_id: u32) -> Option<(u32, u32)>;
+}
+
+/// Stateless read-only / headless PTY layer (used in passive mirror or offline scrubber sessions).
+pub layer PtyIo.Null: PtyIo {
+    fn poll_output(pane_id: u32) -> Vec<u8> {
+        let _ = pane_id
+        []
+    }
+
+    fn write_keys(pane_id: u32, keys: [u8]) {
+        let _ = pane_id
+        let _ = keys
+    }
+
+    fn resize_pty(pane_id: u32, cols: u32, rows: u32) {
+        let _ = pane_id
+        let _ = cols
+        let _ = rows
+    }
+}
+
+/// Host live PTY adapter layer (isolates OS process/pipe boundaries at the root `main` shell).
+pub layer PtyIo.Live: PtyIo {
+    let state: Shared<Mutex<ScriptedPtyState>> = Shared.new_mutex(new_scripted_pty_state())
+
+    fn poll_output(pane_id: u32) -> Vec<u8> {
+        state.with_mutex { mut s =>
+            let out: Vec<u8> = []
+            for idx in 0u64..s.scheduled.len() {
+                if !s.scheduled[idx].delivered && s.scheduled[idx].pane_id == pane_id {
+                    s.scheduled[idx].delivered = true
+                    for b_i in 0u64..s.scheduled[idx].data.len() {
+                        out.push(s.scheduled[idx].data[b_i])
+                    }
+                }
+            }
+            out
+        }
+    }
+
+    fn write_keys(pane_id: u32, keys: [u8]) {
+        state.with_mutex { mut s =>
+            s.sent_keys.push(CapturedPtyKeys {
+                pane_id,
+                data: keys.to_vec(),
+            })
+        }
+    }
+
+    fn resize_pty(pane_id: u32, cols: u32, rows: u32) {
+        state.with_mutex { mut s =>
+            s.resizes.push(CapturedPtyResize { pane_id, cols, rows })
+        }
+    }
+}
+
+/// Deterministic in-memory scripted PTY layer for headless CI & time-travel tests (zero OS processes).
+pub layer PtyIo.Scripted: PtyIo, PtyScriptControl {
+    let state: Shared<Mutex<ScriptedPtyState>> = Shared.new_mutex(new_scripted_pty_state())
+
+    fn poll_output(pane_id: u32) -> Vec<u8> {
+        state.with_mutex { mut s =>
+            let out: Vec<u8> = []
+            for idx in 0u64..s.scheduled.len() {
+                if !s.scheduled[idx].delivered
+                    && s.scheduled[idx].pane_id == pane_id
+                    && s.scheduled[idx].due_tick <= s.current_tick {
+                    s.scheduled[idx].delivered = true
+                    for b_i in 0u64..s.scheduled[idx].data.len() {
+                        out.push(s.scheduled[idx].data[b_i])
+                    }
+                }
+            }
+            out
+        }
+    }
+
+    fn write_keys(pane_id: u32, keys: [u8]) {
+        state.with_mutex { mut s =>
+            s.sent_keys.push(CapturedPtyKeys {
+                pane_id,
+                data: keys.to_vec(),
+            })
+        }
+    }
+
+    fn resize_pty(pane_id: u32, cols: u32, rows: u32) {
+        state.with_mutex { mut s =>
+            s.resizes.push(CapturedPtyResize { pane_id, cols, rows })
+        }
+    }
+
+    fn schedule_output(pane_id: u32, due_tick: u64, bytes: [u8]) {
+        state.with_mutex { mut s =>
+            s.scheduled.push(ScheduledPtyChunk {
+                pane_id,
+                due_tick,
+                data: bytes.to_vec(),
+                delivered: false,
+            })
+        }
+    }
+
+    fn set_script_tick(tick: u64) {
+        state.with_mutex { mut s =>
+            s.current_tick = tick
+        }
+    }
+
+    fn take_captured_keys(pane_id: u32) -> Vec<u8> {
+        state.with_mutex { mut s =>
+            let acc: Vec<u8> = []
+            let kept: Vec<CapturedPtyKeys> = []
+            for idx in 0u64..s.sent_keys.len() {
+                if s.sent_keys[idx].pane_id == pane_id {
+                    for b_i in 0u64..s.sent_keys[idx].data.len() {
+                        acc.push(s.sent_keys[idx].data[b_i])
+                    }
+                } else {
+                    kept.push(s.sent_keys[idx].clone())
+                }
+            }
+            s.sent_keys = move kept
+            acc
+        }
+    }
+
+    fn latest_resize(pane_id: u32) -> Option<(u32, u32)> {
+        state.with_mutex { mut s =>
+            let found: Option<(u32, u32)> = .None
+            for idx in 0u64..s.resizes.len() {
+                if s.resizes[idx].pane_id == pane_id {
+                    found = .Some((s.resizes[idx].cols, s.resizes[idx].rows))
+                }
+            }
+            found
+        }
+    }
+}

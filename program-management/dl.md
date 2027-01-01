@@ -288,7 +288,7 @@ Wrap Blood's `[pure]` `vt` package so raw ANSI/UTF-8 shell bytes update a virtua
 Isolate all OS process/PTY and wall-clock timing behind Blood typed services (`service` / `layer` with `needs` and `provide`), keeping the core multiplexer deterministic and 100% testable without spawning real shells in CI.
 
 #### Story `S3.2.1`: `PtyIo` & `FrameClock` Services with Deterministic In-Memory Test Layers
-- **Status:** `[ ] Pending`
+- **Status:** `[x] Done`
 - **Description:** Define `PtyIo` service (`poll_read`, `write_keys`, `resize`) and `FrameClock` service (`now_ns`, `FIXED_DT` accumulator) with `.Memory` / `.Scripted` test layers (`PtyIo.Scripted`, `FrameClock.Simulated`) and host `.Live` adapter wiring (`pty` / `std.sys.Process` isolated in the host entry layer).
 - **Target Files:** `repo/effects_pty.blood`, `repo/effects_clock.blood`, `repo/effects_tests.blood`
 - **Unit Test Specification (`repo/effects_tests.blood`):**
@@ -298,9 +298,9 @@ Isolate all OS process/PTY and wall-clock timing behind Blood typed services (`s
   - Zero OS child processes spawned during unit tests while achieving 100% coverage of PTY polling, input forwarding, and frame-pacing logic.
   - Spiral-of-death frame cap prevents unbounded tick bursts if the host window stalls.
 - **Acceptance Criteria:**
-  - [ ] Follows Blood service naming conventions (`Service.Live` / `Service.Scripted`).
-  - [ ] Core multiplexer functions declare narrow `needs { PtyIo, FrameClock }` rather than `std.sys.Host`.
-  - [ ] `blood check`, `blood lint`, and `blood test` pass with exit code `0`.
+  - [x] Follows Blood service naming conventions (`Service.Live` / `Service.Scripted`).
+  - [x] Core multiplexer functions declare narrow `needs { PtyIo, FrameClock }` rather than `std.sys.Host`.
+  - [x] `blood check`, `blood lint`, and `blood test` pass with exit code `0`.
 
 #### Story `S3.2.2`: Multi-Pane Session Controller & 6-Stage Deterministic Tick Pipeline
 - **Status:** `[ ] Pending`

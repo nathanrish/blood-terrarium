@@ -1,0 +1,67 @@
+namespace terrarium
+
+test "PtyIo.Scripted replays canned shell output and captures keystrokes without OS processes" {
+    provide { PtyIo.Scripted, FrameClock.Simulated } {
+        PtyScriptControl.schedule_output(0u32, 1u64, std.bytes.of_str("$ "))
+        PtyScriptControl.schedule_output(0u32, 3u64, std.bytes.of_str("Cargo.toml  main.blood\r\n"))
+        PtyScriptControl.schedule_output(1u32, 2u64, std.bytes.of_str("pane-1-ready\r\n"))
+
+        // Tick 0: nothing due yet
+        PtyScriptControl.set_script_tick(0u64)
+        assert PtyIo.poll_output(0u32)?.is_empty()
+
+        // Tick 1: prompt arrives on pane 0; user types `ls -la\n` and resizes pane 0
+        PtyScriptControl.set_script_tick(1u64)
+        assert PtyIo.poll_output(0u32)? == std.bytes.of_str("$ ")
+        assert PtyIo.poll_output(0u32)?.is_empty() // idempotent once delivered
+
+        PtyIo.write_keys(0u32, std.bytes.of_str("ls -la\n"))?
+        PtyIo.resize_pty(0u32, 120u32, 40u32)?
+
+        assert PtyScriptControl.take_captured_keys(0u32) == std.bytes.of_str("ls -la\n")
+        assert PtyScriptControl.take_captured_keys(0u32).is_empty()
+        assert PtyScriptControl.latest_resize(0u32) == .Some((120u32, 40u32))
+
+        // Tick 2: pane 1 receives its scheduled chunk while pane 0 waits until tick 3
+        PtyScriptControl.set_script_tick(2u64)
+        assert PtyIo.poll_output(0u32)?.is_empty()
+        assert PtyIo.poll_output(1u32)? == std.bytes.of_str("pane-1-ready\r\n")
+
+        // Tick 3: pane 0 receives directory listing
+        PtyScriptControl.set_script_tick(3u64)
+        assert PtyIo.poll_output(0u32)? == std.bytes.of_str("Cargo.toml  main.blood\r\n")
+    }
+}
+
+test "FrameClock fixed-timestep accumulator steps exact discrete ticks under variable frame jitter" {
+    provide { FrameClock.Simulated } {
+        let pacer = new_frame_pacer()
+        FrameClockControl.set_ns(1_000_000u64)
+
+        // Initial anchor sample returns 0 steps
+        assert advance_frame_pacer(mut pacer, FrameClock.now_ns()) == 0u32
+
+        // +4.0ms (< 8.333ms) -> 0 steps, 4_000_000ns carried
+        FrameClockControl.advance_ns(4_000_000u64)
+        assert advance_frame_pacer(mut pacer, FrameClock.now_ns()) == 0u32
+        assert pacer.carry_ns == 4_000_000u64
+
+        // +19.0ms (total 23.0ms = 2 * 8.333333ms + 6_333_334ns remainder) -> 2 steps
+        FrameClockControl.advance_ns(19_000_000u64)
+        assert advance_frame_pacer(mut pacer, FrameClock.now_ns()) == 2u32
+        assert pacer.carry_ns == 6_333_334u64
+
+        // +2.0ms (total 8_333_334ns = 1 * 8_333_333ns + 1ns remainder) -> 1 step
+        FrameClockControl.advance_ns(2_000_000u64)
+        assert advance_frame_pacer(mut pacer, FrameClock.now_ns()) == 1u32
+        assert pacer.carry_ns == 1u64
+
+        // +0ms -> 0 steps
+        assert advance_frame_pacer(mut pacer, FrameClock.now_ns()) == 0u32
+
+        // +500ms window stall -> spiral-of-death cap clamps at MAX_CATCHUP_STEPS (8) and resets carry
+        FrameClockControl.advance_ns(500_000_000u64)
+        assert advance_frame_pacer(mut pacer, FrameClock.now_ns()) == MAX_CATCHUP_STEPS
+        assert pacer.carry_ns == 0u64
+    }
+}

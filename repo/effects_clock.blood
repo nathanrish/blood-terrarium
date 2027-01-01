@@ -1,0 +1,82 @@
+namespace terrarium
+
+/// 120 Hz fixed simulation step in nanoseconds (`8.333333 ms`).
+pub const FIXED_STEP_NS: u64 = 8_333_333u64
+/// Spiral-of-death cap: never burst more than 8 simulation steps on a single stalled UI frame.
+pub const MAX_CATCHUP_STEPS: u32 = 8u32
+
+/// Fixed-timestep frame-pacing accumulator keeping simulation discrete and deterministic under UI jitter.
+@derive(Copy, Eq, Show)
+pub struct FramePacer {
+    pub initialized: bool
+    pub last_ns: u64
+    pub carry_ns: u64
+}
+
+pub fn new_frame_pacer() -> FramePacer {
+    FramePacer {
+        initialized: false,
+        last_ns: 0u64,
+        carry_ns: 0u64,
+    }
+}
+
+/// Advances `pacer` to monotonic timestamp `now_ns` and returns how many discrete `FIXED_DT` ticks to execute.
+pub fn advance_frame_pacer(mut pacer: FramePacer, now_ns: u64) -> u32 {
+    if !pacer.initialized {
+        pacer.initialized = true
+        pacer.last_ns = now_ns
+        return 0u32
+    }
+
+    let elapsed = if now_ns >= pacer.last_ns { now_ns - pacer.last_ns } else { 0u64 }
+    pacer.last_ns = now_ns
+    let total = pacer.carry_ns + elapsed
+    let raw_steps = total / FIXED_STEP_NS
+
+    if raw_steps > MAX_CATCHUP_STEPS.to_u64() {
+        // Spiral-of-death clamp: drop excess lag beyond MAX_CATCHUP_STEPS
+        pacer.carry_ns = 0u64
+        return MAX_CATCHUP_STEPS
+    }
+
+    pacer.carry_ns = total % FIXED_STEP_NS
+    raw_steps.to_u32()
+}
+
+/// Monotonic nanosecond clock service for outer frame pacing (never exposed inside `sim_*`).
+pub service FrameClock {
+    fn now_ns() -> u64;
+}
+
+/// Deterministic clock control service paired with `FrameClock.Simulated`.
+pub service FrameClockControl {
+    fn advance_ns(delta_ns: u64);
+    fn set_ns(target_ns: u64);
+}
+
+pub layer FrameClock.Live: FrameClock {
+    fn now_ns() -> u64 {
+        std.perf.now_ns()
+    }
+}
+
+pub layer FrameClock.Simulated: FrameClock, FrameClockControl {
+    let clock_ns: Shared<Mutex<u64>> = Shared.new_mutex(0u64)
+
+    fn now_ns() -> u64 {
+        clock_ns.with_mutex { mut t => t }
+    }
+
+    fn advance_ns(delta_ns: u64) {
+        clock_ns.with_mutex { mut t =>
+            t += delta_ns
+        }
+    }
+
+    fn set_ns(target_ns: u64) {
+        clock_ns.with_mutex { mut t =>
+            t = target_ns
+        }
+    }
+}
